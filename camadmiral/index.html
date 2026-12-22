@@ -582,6 +582,33 @@
       background: rgba(0, 0, 0, .34); color: #a9bac6; font-size: 13px; text-align: center;
     }
     .live-status.error { color: #fcd34d; }
+    .ptz-console {
+      position: absolute; left: 10px; bottom: 10px; z-index: 3; display: flex; flex-direction: column;
+      gap: 8px; padding: 10px; border: 1px solid rgba(226, 232, 240, .25); border-radius: 10px;
+      background: rgba(3, 10, 18, .78); backdrop-filter: blur(2px);
+    }
+    .ptz-pad {
+      display: grid; grid-template-columns: repeat(3, 30px); grid-template-rows: repeat(3, 30px); gap: 4px;
+    }
+    .ptz-pad button, .ptz-zoom button {
+      border: 1px solid rgba(226, 232, 240, .3); border-radius: 6px; background: rgba(15, 30, 45, .85);
+      color: #e2e8f0; cursor: pointer; font-size: 15px; line-height: 1; padding: 0; user-select: none; touch-action: none;
+    }
+    .ptz-pad button:hover, .ptz-zoom button:hover { background: rgba(45, 212, 191, .25); }
+    .ptz-pad button.ptz-stop { background: rgba(220, 38, 38, .35); }
+    .ptz-pad button.ptz-stop:hover { background: rgba(220, 38, 38, .55); }
+    .ptz-zoom { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #a9bac6; }
+    .ptz-zoom button { width: 26px; height: 26px; }
+    .ptz-presets { display: flex; gap: 6px; }
+    .ptz-presets select {
+      flex: 1; min-width: 0; border: 1px solid rgba(148, 163, 184, .2); border-radius: 6px;
+      background: rgba(12, 26, 42, .9); color: #eef5f8; font-size: 11px; padding: 4px;
+    }
+    .ptz-presets button {
+      border: 1px solid rgba(226, 232, 240, .3); border-radius: 6px; background: rgba(15, 30, 45, .85);
+      color: #e2e8f0; cursor: pointer; font-size: 11px; padding: 4px 10px;
+    }
+    .ptz-presets button:hover { background: rgba(45, 212, 191, .25); }
     body.modal-open { overflow: hidden; }
     .setup-form { display: flex; align-items: end; gap: 9px; margin-top: 14px; flex-wrap: wrap; }
     .setup-field { display: grid; gap: 5px; color: #7890a4; font-size: 11px; font-weight: 750; }
@@ -994,6 +1021,28 @@
         <img id="live-fallback" alt="Live camera view" hidden>
         <div class="live-status" id="live-status">Connecting to camera...</div>
         <button class="live-fullscreen" id="live-fullscreen" type="button" aria-label="Open fullscreen" title="Open fullscreen">⛶</button>
+        <div class="ptz-console" id="ptz-console" hidden>
+          <div class="ptz-pad" role="group" aria-label="Pan and tilt">
+            <button type="button" data-pan="-1" data-tilt="1" aria-label="Up-left">↖</button>
+            <button type="button" data-pan="0" data-tilt="1" aria-label="Up">↑</button>
+            <button type="button" data-pan="1" data-tilt="1" aria-label="Up-right">↗</button>
+            <button type="button" data-pan="-1" data-tilt="0" aria-label="Left">←</button>
+            <button type="button" class="ptz-stop" data-ptz-stop aria-label="Stop">⏹</button>
+            <button type="button" data-pan="1" data-tilt="0" aria-label="Right">→</button>
+            <button type="button" data-pan="-1" data-tilt="-1" aria-label="Down-left">↙</button>
+            <button type="button" data-pan="0" data-tilt="-1" aria-label="Down">↓</button>
+            <button type="button" data-pan="1" data-tilt="-1" aria-label="Down-right">↘</button>
+          </div>
+          <div class="ptz-zoom" role="group" aria-label="Zoom">
+            <button type="button" data-zoom="-1" aria-label="Zoom out">−</button>
+            <span>Zoom</span>
+            <button type="button" data-zoom="1" aria-label="Zoom in">+</button>
+          </div>
+          <div class="ptz-presets">
+            <select id="ptz-preset-select" aria-label="PTZ preset"></select>
+            <button type="button" id="ptz-preset-go">Go</button>
+          </div>
+        </div>
         </div>
       </div>
     </section>
@@ -1072,6 +1121,9 @@
     const liveStatus = document.querySelector("#live-status");
     const liveFullscreen = document.querySelector("#live-fullscreen");
     const liveClose = document.querySelector("#live-close");
+    const ptzConsole = document.querySelector("#ptz-console");
+    const ptzPresetSelect = document.querySelector("#ptz-preset-select");
+    const ptzPresetGo = document.querySelector("#ptz-preset-go");
     const appVersion = document.querySelector("#app-version");
     const availabilityTooltip = document.querySelector("#availability-tooltip");
     let busy = false;
@@ -3288,9 +3340,85 @@
     function closeLiveView() {
       liveSession += 1;
       destroyLiveTransport();
+      ptzHide();
       liveModal.hidden = true;
       syncModalOpen();
     }
+
+    let ptzCameraUuid = null;
+    let ptzMoving = false;
+
+    function ptzHide() {
+      ptzCameraUuid = null;
+      ptzMoving = false;
+      ptzConsole.hidden = true;
+      ptzPresetSelect.innerHTML = "";
+    }
+
+    async function ptzRequest(path, actionHeader, body) {
+      const headers = {"X-CamAdmiral-Action": actionHeader};
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const response = await fetch(`/internal/cameras/${encodeURIComponent(ptzCameraUuid)}/${path}`, {
+        method: "POST",
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined
+      });
+      return response;
+    }
+
+    function ptzMove(pan, tilt, zoom = 0) {
+      if (!ptzCameraUuid) return;
+      ptzMoving = true;
+      ptzRequest("ptz/move", "ptz-move", {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5}).catch(() => {});
+    }
+
+    function ptzStop() {
+      if (!ptzCameraUuid || !ptzMoving) return;
+      ptzMoving = false;
+      ptzRequest("ptz/stop", "ptz-stop").catch(() => {});
+    }
+
+    async function ptzCheckAndShow(cameraUuid) {
+      ptzCameraUuid = cameraUuid;
+      try {
+        const response = await fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/ptz/presets`);
+        if (ptzCameraUuid !== cameraUuid) return;
+        if (!response.ok) { ptzConsole.hidden = true; return; }
+        const result = await response.json();
+        if (ptzCameraUuid !== cameraUuid || result.status !== "ok") { ptzConsole.hidden = true; return; }
+        ptzPresetSelect.innerHTML = "";
+        for (const preset of result.presets || []) {
+          const option = document.createElement("option");
+          option.value = preset.token;
+          option.textContent = preset.name || preset.token;
+          ptzPresetSelect.appendChild(option);
+        }
+        ptzConsole.hidden = false;
+      } catch (error) {
+        ptzConsole.hidden = true;
+      }
+    }
+
+    for (const button of ptzConsole.querySelectorAll(".ptz-pad button[data-pan]")) {
+      const pan = Number(button.dataset.pan);
+      const tilt = Number(button.dataset.tilt);
+      button.addEventListener("pointerdown", event => { event.preventDefault(); button.setPointerCapture(event.pointerId); ptzMove(pan, tilt); });
+      button.addEventListener("pointerup", ptzStop);
+      button.addEventListener("pointercancel", ptzStop);
+      button.addEventListener("pointerleave", ptzStop);
+    }
+    for (const button of ptzConsole.querySelectorAll(".ptz-zoom button[data-zoom]")) {
+      const zoom = Number(button.dataset.zoom);
+      button.addEventListener("pointerdown", event => { event.preventDefault(); button.setPointerCapture(event.pointerId); ptzMove(0, 0, zoom); });
+      button.addEventListener("pointerup", ptzStop);
+      button.addEventListener("pointercancel", ptzStop);
+      button.addEventListener("pointerleave", ptzStop);
+    }
+    ptzConsole.querySelector("[data-ptz-stop]").addEventListener("click", ptzStop);
+    ptzPresetGo.addEventListener("click", () => {
+      if (!ptzCameraUuid || !ptzPresetSelect.value) return;
+      ptzRequest(`ptz/presets/${encodeURIComponent(ptzPresetSelect.value)}/goto`, "ptz-goto-preset").catch(() => {});
+    });
 
     function pumpLiveBuffer() {
       const buffer = liveSourceBuffer;
@@ -3452,6 +3580,7 @@
       syncModalOpen();
       liveClose.focus();
       startLiveTransport(cameraUuid, session);
+      ptzCheckAndShow(cameraUuid);
     }
 
     function frigateSyncError(errorCode) {

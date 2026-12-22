@@ -65,7 +65,16 @@ from .media import (
     replace_streams,
     snapshot_frame,
 )
-from .onvif_client import OnvifInspectionError, inspect_onvif_candidate
+from .onvif_client import (
+    OnvifInspectionError,
+    continuous_move,
+    device_service_url,
+    discover_ptz_service,
+    get_presets,
+    goto_preset,
+    inspect_onvif_candidate,
+)
+from .onvif_client import stop as ptz_stop
 from .notifications import TelegramClient, TelegramError, notification_text, pairing_message
 from .roles import select_stream_roles
 from .rtsp_catalog import CatalogCandidate, CatalogError, catalog_candidates
@@ -189,6 +198,12 @@ class CameraUpdateRequest(BaseModel):
 
 class CameraEnabledRequest(BaseModel):
     enabled: bool
+
+
+class CameraPtzMoveRequest(BaseModel):
+    pan: float = Field(ge=-1.0, le=1.0)
+    tilt: float = Field(ge=-1.0, le=1.0)
+    zoom: float = Field(default=0.0, ge=-1.0, le=1.0)
 
 
 class CameraNotificationsRequest(BaseModel):
@@ -2388,6 +2403,112 @@ def camera_thumbnail(camera_uuid: str) -> Response:
     if frame is None:
         return _snapshot_response(status_code=404)
     return _snapshot_response(frame.content, captured_at=frame.captured_at)
+
+
+class _PtzUnavailable(Exception):
+    def __init__(self, status_code: int, status: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.status = status
+        self.message = message
+
+
+def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | None]:
+    """Resolve an adopted camera to (ptz_service_url, profile_token, username, password).
+
+    Raises _PtzUnavailable (mapped to a JSON error response) when the camera is not
+    adopted, offline, has no stream profile on file, or does not advertise PTZ.
+    """
+    repository = _repository(required=True)
+    assert repository is not None
+    camera = repository.camera(camera_uuid)
+    if camera is None:
+        raise _PtzUnavailable(404, "not_found", "Adopted camera not found")
+    adoption = repository.adoption_for_candidate(str(camera["candidate_uuid"]))
+    if not adoption or not adoption["streams"]:
+        raise _PtzUnavailable(422, "no_profiles", "Camera has no ONVIF stream profile on file")
+    profile_token = str(adoption["streams"][0]["profile_token"])
+    candidate = _find_candidate(str(camera["candidate_uuid"]))
+    if candidate is None or candidate.get("status") != "online":
+        raise _PtzUnavailable(409, "offline", "Camera is offline")
+    credentials = repository.credentials_for_candidate(str(camera["candidate_uuid"]))
+    username, password = credentials if credentials else (None, None)
+    try:
+        device_url = device_service_url(candidate)
+        ptz_url = discover_ptz_service(device_url, str(candidate.get("ip") or ""), username=username, password=password)
+    except OnvifInspectionError as exc:
+        code = 401 if exc.code == "credentials_required" else 503 if exc.code == "unreachable" else 422
+        raise _PtzUnavailable(code, exc.code, exc.message) from exc
+    if ptz_url is None:
+        raise _PtzUnavailable(422, "ptz_unavailable", "Camera does not advertise an ONVIF PTZ service")
+    return ptz_url, profile_token, username, password
+
+
+@app.post("/internal/cameras/{camera_uuid}/ptz/move", include_in_schema=False)
+def ptz_move(
+    camera_uuid: str,
+    request: CameraPtzMoveRequest,
+    x_camadmiral_action: str | None = Header(default=None),
+) -> JSONResponse:
+    if x_camadmiral_action != "ptz-move":
+        raise HTTPException(status_code=400, detail="Missing PTZ action header")
+    try:
+        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
+        continuous_move(
+            ptz_url, profile_token, request.pan, request.tilt, request.zoom, username=username, password=password
+        )
+    except _PtzUnavailable as exc:
+        return _secured_json({"status": exc.status, "message": exc.message}, status_code=exc.status_code)
+    except OnvifInspectionError as exc:
+        return _secured_json({"status": exc.code, "message": exc.message}, status_code=422)
+    return _secured_json({"status": "moving"})
+
+
+@app.post("/internal/cameras/{camera_uuid}/ptz/stop", include_in_schema=False)
+def ptz_stop_endpoint(
+    camera_uuid: str,
+    x_camadmiral_action: str | None = Header(default=None),
+) -> JSONResponse:
+    if x_camadmiral_action != "ptz-stop":
+        raise HTTPException(status_code=400, detail="Missing PTZ action header")
+    try:
+        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
+        ptz_stop(ptz_url, profile_token, username=username, password=password)
+    except _PtzUnavailable as exc:
+        return _secured_json({"status": exc.status, "message": exc.message}, status_code=exc.status_code)
+    except OnvifInspectionError as exc:
+        return _secured_json({"status": exc.code, "message": exc.message}, status_code=422)
+    return _secured_json({"status": "stopped"})
+
+
+@app.get("/internal/cameras/{camera_uuid}/ptz/presets", include_in_schema=False)
+def ptz_presets(camera_uuid: str) -> JSONResponse:
+    try:
+        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
+        presets = get_presets(ptz_url, profile_token, username=username, password=password)
+    except _PtzUnavailable as exc:
+        return _secured_json({"status": exc.status, "message": exc.message}, status_code=exc.status_code)
+    except OnvifInspectionError as exc:
+        return _secured_json({"status": exc.code, "message": exc.message}, status_code=422)
+    return _secured_json({"status": "ok", "presets": presets})
+
+
+@app.post("/internal/cameras/{camera_uuid}/ptz/presets/{preset_token}/goto", include_in_schema=False)
+def ptz_goto_preset(
+    camera_uuid: str,
+    preset_token: str,
+    x_camadmiral_action: str | None = Header(default=None),
+) -> JSONResponse:
+    if x_camadmiral_action != "ptz-goto-preset":
+        raise HTTPException(status_code=400, detail="Missing PTZ action header")
+    try:
+        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
+        goto_preset(ptz_url, profile_token, preset_token, username=username, password=password)
+    except _PtzUnavailable as exc:
+        return _secured_json({"status": exc.status, "message": exc.message}, status_code=exc.status_code)
+    except OnvifInspectionError as exc:
+        return _secured_json({"status": exc.code, "message": exc.message}, status_code=422)
+    return _secured_json({"status": "moving"})
 
 
 def _same_websocket_origin(websocket: WebSocket) -> bool:
