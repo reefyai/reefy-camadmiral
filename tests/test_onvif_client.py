@@ -343,5 +343,121 @@ class OnvifClientTests(unittest.TestCase):
         request.assert_not_called()
 
 
+PTZ_SERVICES = b"""<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+ xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+ <s:Body><tds:GetServicesResponse><tds:Service>
+  <tds:Namespace>http://www.onvif.org/ver20/ptz/wsdl</tds:Namespace>
+  <tds:XAddr>http://192.168.10.20:2020/onvif/ptz_service</tds:XAddr>
+ </tds:Service></tds:GetServicesResponse></s:Body>
+</s:Envelope>"""
+
+PTZ_CONFIGURATIONS = b"""<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+ xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema">
+ <s:Body><tptz:GetConfigurationsResponse>
+  <tptz:PTZConfiguration token="ptz0"><tt:Name>ptz0</tt:Name><tt:NodeToken>node0</tt:NodeToken></tptz:PTZConfiguration>
+ </tptz:GetConfigurationsResponse></s:Body>
+</s:Envelope>"""
+
+PTZ_PRESETS = b"""<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+ xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema">
+ <s:Body><tptz:GetPresetsResponse>
+  <tptz:Preset token="1"><tt:Name>Entrance</tt:Name></tptz:Preset>
+ </tptz:GetPresetsResponse></s:Body>
+</s:Envelope>"""
+
+PTZ_EMPTY_OK = b"""<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+ <s:Body><tptz:ContinuousMoveResponse xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"/></s:Body>
+</s:Envelope>"""
+
+
+class OnvifPtzClientTests(unittest.TestCase):
+    def test_discover_ptz_service_finds_and_sanitizes_xaddr(self) -> None:
+        with patch.object(onvif_client.urllib.request, "urlopen", return_value=FakeResponse(PTZ_SERVICES)):
+            ptz_url = onvif_client.discover_ptz_service(
+                "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
+            )
+
+        self.assertEqual(ptz_url, "http://192.168.10.20:2020/onvif/ptz_service")
+
+    def test_discover_ptz_service_falls_back_to_guessed_path_without_declared_service(self) -> None:
+        with patch.object(onvif_client.urllib.request, "urlopen", return_value=FakeResponse(SERVICES)):
+            ptz_url = onvif_client.discover_ptz_service(
+                "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
+            )
+
+        self.assertEqual(ptz_url, "http://192.168.10.20:2020/onvif/ptz_service")
+
+    def test_discover_ptz_service_returns_none_when_get_services_itself_fails(self) -> None:
+        with patch.object(
+            onvif_client.urllib.request, "urlopen", side_effect=urllib.error.URLError("unreachable")
+        ):
+            with self.assertRaises(onvif_client.OnvifInspectionError):
+                onvif_client.discover_ptz_service(
+                    "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
+                )
+
+    def test_get_ptz_configurations_parses_token_and_node(self) -> None:
+        with patch.object(onvif_client.urllib.request, "urlopen", return_value=FakeResponse(PTZ_CONFIGURATIONS)):
+            configs = onvif_client.get_ptz_configurations("http://192.168.10.20:2020/onvif/ptz_service")
+
+        self.assertEqual(configs, [{"token": "ptz0", "name": "ptz0", "node_token": "node0"}])
+
+    def test_get_presets_parses_token_and_name(self) -> None:
+        with patch.object(onvif_client.urllib.request, "urlopen", return_value=FakeResponse(PTZ_PRESETS)):
+            presets = onvif_client.get_presets("http://192.168.10.20:2020/onvif/ptz_service", "profile_main")
+
+        self.assertEqual(presets, [{"token": "1", "name": "Entrance"}])
+
+    def test_continuous_move_clamps_velocity_and_posts_profile_token(self) -> None:
+        requests = []
+
+        def respond(request, timeout):
+            requests.append(request)
+            return FakeResponse(PTZ_EMPTY_OK)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            onvif_client.continuous_move(
+                "http://192.168.10.20:2020/onvif/ptz_service", "profile_main", pan=5.0, tilt=-5.0, zoom=0.5
+            )
+
+        self.assertEqual(len(requests), 1)
+        body = requests[0].data.decode("utf-8")
+        self.assertIn("ContinuousMove", body)
+        self.assertIn("profile_main", body)
+        self.assertIn('x="1.0" y="-1.0"', body)
+        self.assertIn('x="0.5"', body)
+
+    def test_stop_posts_profile_token(self) -> None:
+        requests = []
+
+        def respond(request, timeout):
+            requests.append(request)
+            return FakeResponse(PTZ_EMPTY_OK)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            onvif_client.stop("http://192.168.10.20:2020/onvif/ptz_service", "profile_main")
+
+        self.assertIn(b"profile_main", requests[0].data)
+        self.assertIn(b"<tptz:Stop>", requests[0].data)
+
+    def test_goto_preset_posts_profile_and_preset_tokens(self) -> None:
+        requests = []
+
+        def respond(request, timeout):
+            requests.append(request)
+            return FakeResponse(PTZ_EMPTY_OK)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            onvif_client.goto_preset("http://192.168.10.20:2020/onvif/ptz_service", "profile_main", "1")
+
+        body = requests[0].data.decode("utf-8")
+        self.assertIn("profile_main", body)
+        self.assertIn("<tptz:PresetToken>1</tptz:PresetToken>", body)
+
+
 if __name__ == "__main__":
     unittest.main()

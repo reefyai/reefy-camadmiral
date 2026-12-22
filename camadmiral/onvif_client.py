@@ -17,8 +17,12 @@ from xml.sax.saxutils import escape
 SOAP_NAMESPACE = "http://www.w3.org/2003/05/soap-envelope"
 DEVICE_NAMESPACE = "http://www.onvif.org/ver10/device/wsdl"
 MEDIA_NAMESPACE = "http://www.onvif.org/ver10/media/wsdl"
+PTZ_NAMESPACE = "http://www.onvif.org/ver20/ptz/wsdl"
 SCHEMA_NAMESPACE = "http://www.onvif.org/ver10/schema"
 MAX_PROFILES = 16
+MAX_PRESETS = 32
+PTZ_SPEED_MIN = -1.0
+PTZ_SPEED_MAX = 1.0
 
 
 @dataclass
@@ -108,6 +112,7 @@ def _soap_envelope(body: str, username: str | None, password: str | None) -> byt
         '<?xml version="1.0" encoding="utf-8"?>'
         f'<soap:Envelope xmlns:soap="{SOAP_NAMESPACE}"'
         f' xmlns:tds="{DEVICE_NAMESPACE}" xmlns:trt="{MEDIA_NAMESPACE}"'
+        f' xmlns:tptz="{PTZ_NAMESPACE}"'
         f' xmlns:tt="{SCHEMA_NAMESPACE}">{header}<soap:Body>{body}</soap:Body></soap:Envelope>'
     ).encode("utf-8")
 
@@ -230,6 +235,64 @@ def _media_service_urls(root: ET.Element, device_url: str) -> list[str]:
         if value not in urls:
             urls.append(value)
     return urls
+
+
+def _ptz_service_urls(root: ET.Element, device_url: str) -> list[str]:
+    urls: list[str] = []
+    for service in root.iter():
+        if _local_name(service.tag) != "Service":
+            continue
+        namespace = _first_text(service, "Namespace") or ""
+        xaddr = _first_text(service, "XAddr") or ""
+        if namespace.rstrip("/") == PTZ_NAMESPACE.rstrip("/") and xaddr:
+            urls.append(xaddr)
+    parsed = urllib.parse.urlsplit(device_url)
+    base = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
+    for path in ("/onvif/ptz_service", "/onvif/PTZ", "/onvif/ptz"):
+        value = f"{base}{path}"
+        if value not in urls:
+            urls.append(value)
+    return urls
+
+
+def _safe_speed(value: Any) -> float:
+    try:
+        speed = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(PTZ_SPEED_MIN, min(PTZ_SPEED_MAX, speed))
+
+
+def _ptz_configurations(root: ET.Element) -> list[dict[str, Any]]:
+    configurations: list[dict[str, Any]] = []
+    for element in root.iter():
+        if _local_name(element.tag) != "PTZConfiguration":
+            continue
+        token = element.attrib.get("token") or element.attrib.get("Token")
+        if not token:
+            continue
+        configurations.append(
+            {
+                "token": token,
+                "name": _first_text(element, "Name") or token,
+                "node_token": _first_text(element, "NodeToken"),
+            }
+        )
+    return configurations
+
+
+def _presets(root: ET.Element) -> list[dict[str, Any]]:
+    presets: list[dict[str, Any]] = []
+    for element in root.iter():
+        if _local_name(element.tag) != "Preset":
+            continue
+        token = element.attrib.get("token") or element.attrib.get("Token")
+        if not token:
+            continue
+        presets.append({"token": token, "name": _first_text(element, "Name") or token})
+        if len(presets) >= MAX_PRESETS:
+            break
+    return presets
 
 
 def _safe_service_url(value: str, candidate_ip: str) -> str | None:
@@ -378,3 +441,111 @@ def inspect_onvif_candidate(
         "media_service": used_media_url,
         "profiles": profiles,
     }
+
+
+def discover_ptz_service(
+    device_url: str,
+    candidate_ip: str,
+    timeout: float = 4.0,
+    username: str | None = None,
+    password: str | None = None,
+) -> str | None:
+    """Return the camera's ONVIF PTZ service URL, or None if it has no PTZ node."""
+    services = _soap_post(
+        device_url,
+        f"{DEVICE_NAMESPACE}/GetServices",
+        "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability></tds:GetServices>",
+        timeout,
+        username,
+        password,
+    )
+    for value in _ptz_service_urls(services, device_url):
+        if safe := _safe_service_url(value, candidate_ip):
+            return safe
+    return None
+
+
+def get_ptz_configurations(
+    ptz_url: str,
+    timeout: float = 4.0,
+    username: str | None = None,
+    password: str | None = None,
+) -> list[dict[str, Any]]:
+    response = _soap_post(
+        ptz_url,
+        f"{PTZ_NAMESPACE}/GetConfigurations",
+        "<tptz:GetConfigurations/>",
+        timeout,
+        username,
+        password,
+    )
+    return _ptz_configurations(response)
+
+
+def get_presets(
+    ptz_url: str,
+    profile_token: str,
+    timeout: float = 4.0,
+    username: str | None = None,
+    password: str | None = None,
+) -> list[dict[str, Any]]:
+    body = f"<tptz:GetPresets><tptz:ProfileToken>{escape(profile_token)}</tptz:ProfileToken></tptz:GetPresets>"
+    response = _soap_post(ptz_url, f"{PTZ_NAMESPACE}/GetPresets", body, timeout, username, password)
+    return _presets(response)
+
+
+def continuous_move(
+    ptz_url: str,
+    profile_token: str,
+    pan: float,
+    tilt: float,
+    zoom: float = 0.0,
+    timeout: float = 4.0,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
+    pan, tilt, zoom = _safe_speed(pan), _safe_speed(tilt), _safe_speed(zoom)
+    body = (
+        "<tptz:ContinuousMove>"
+        f"<tptz:ProfileToken>{escape(profile_token)}</tptz:ProfileToken>"
+        "<tptz:Velocity>"
+        f'<tt:PanTilt x="{pan}" y="{tilt}" '
+        'space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace"/>'
+        f'<tt:Zoom x="{zoom}" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace"/>'
+        "</tptz:Velocity>"
+        "</tptz:ContinuousMove>"
+    )
+    _soap_post(ptz_url, f"{PTZ_NAMESPACE}/ContinuousMove", body, timeout, username, password)
+
+
+def stop(
+    ptz_url: str,
+    profile_token: str,
+    timeout: float = 4.0,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
+    body = (
+        "<tptz:Stop>"
+        f"<tptz:ProfileToken>{escape(profile_token)}</tptz:ProfileToken>"
+        "<tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom>"
+        "</tptz:Stop>"
+    )
+    _soap_post(ptz_url, f"{PTZ_NAMESPACE}/Stop", body, timeout, username, password)
+
+
+def goto_preset(
+    ptz_url: str,
+    profile_token: str,
+    preset_token: str,
+    timeout: float = 4.0,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
+    body = (
+        "<tptz:GotoPreset>"
+        f"<tptz:ProfileToken>{escape(profile_token)}</tptz:ProfileToken>"
+        f"<tptz:PresetToken>{escape(preset_token)}</tptz:PresetToken>"
+        "</tptz:GotoPreset>"
+    )
+    _soap_post(ptz_url, f"{PTZ_NAMESPACE}/GotoPreset", body, timeout, username, password)
