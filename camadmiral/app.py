@@ -73,6 +73,7 @@ from .onvif_client import (
     get_presets,
     goto_preset,
     inspect_onvif_candidate,
+    select_ptz_profile,
 )
 from .onvif_client import stop as ptz_stop
 from .notifications import TelegramClient, TelegramError, notification_text, pairing_message
@@ -2413,6 +2414,12 @@ class _PtzUnavailable(Exception):
         self.message = message
 
 
+PTZ_MOVE_TIMEOUT_SECONDS = 2.0
+"""Camera-side ContinuousMove timeout: the camera auto-stops this long after
+a move even if our Stop call is lost. The UI renews the move well inside
+this window while a direction button is held, so motion stays continuous."""
+
+
 def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | None]:
     """Resolve an adopted camera to (ptz_service_url, profile_token, username, password).
 
@@ -2427,20 +2434,22 @@ def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | N
     adoption = repository.adoption_for_candidate(str(camera["candidate_uuid"]))
     if not adoption or not adoption["streams"]:
         raise _PtzUnavailable(422, "no_profiles", "Camera has no ONVIF stream profile on file")
-    profile_token = str(adoption["streams"][0]["profile_token"])
+    stored_profile_token = str(adoption["streams"][0]["profile_token"])
     candidate = _find_candidate(str(camera["candidate_uuid"]))
     if candidate is None or candidate.get("status") != "online":
         raise _PtzUnavailable(409, "offline", "Camera is offline")
     credentials = repository.credentials_for_candidate(str(camera["candidate_uuid"]))
     username, password = credentials if credentials else (None, None)
+    candidate_ip = str(candidate.get("ip") or "")
     try:
         device_url = device_service_url(candidate)
-        ptz_url = discover_ptz_service(device_url, str(candidate.get("ip") or ""), username=username, password=password)
+        ptz_url = discover_ptz_service(device_url, candidate_ip, username=username, password=password)
+        profile_token = select_ptz_profile(
+            device_url, candidate_ip, stored_profile_token, username=username, password=password
+        )
     except OnvifInspectionError as exc:
         code = 401 if exc.code == "credentials_required" else 503 if exc.code == "unreachable" else 422
         raise _PtzUnavailable(code, exc.code, exc.message) from exc
-    if ptz_url is None:
-        raise _PtzUnavailable(422, "ptz_unavailable", "Camera does not advertise an ONVIF PTZ service")
     return ptz_url, profile_token, username, password
 
 
@@ -2455,7 +2464,14 @@ def ptz_move(
     try:
         ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
         continuous_move(
-            ptz_url, profile_token, request.pan, request.tilt, request.zoom, username=username, password=password
+            ptz_url,
+            profile_token,
+            request.pan,
+            request.tilt,
+            request.zoom,
+            move_timeout_seconds=PTZ_MOVE_TIMEOUT_SECONDS,
+            username=username,
+            password=password,
         )
     except _PtzUnavailable as exc:
         return _secured_json({"status": exc.status, "message": exc.message}, status_code=exc.status_code)
@@ -2483,14 +2499,23 @@ def ptz_stop_endpoint(
 
 @app.get("/internal/cameras/{camera_uuid}/ptz/presets", include_in_schema=False)
 def ptz_presets(camera_uuid: str) -> JSONResponse:
+    # ptz_available tells the UI whether to show the move/zoom controls at all;
+    # a camera can have a working PTZ service but still fail (or simply have
+    # no presets) on GetPresets, in which case movement should stay usable.
     try:
         ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
-        presets = get_presets(ptz_url, profile_token, username=username, password=password)
     except _PtzUnavailable as exc:
-        return _secured_json({"status": exc.status, "message": exc.message}, status_code=exc.status_code)
+        return _secured_json(
+            {"status": exc.status, "message": exc.message, "ptz_available": False},
+            status_code=exc.status_code,
+        )
     except OnvifInspectionError as exc:
-        return _secured_json({"status": exc.code, "message": exc.message}, status_code=422)
-    return _secured_json({"status": "ok", "presets": presets})
+        return _secured_json({"status": exc.code, "message": exc.message, "ptz_available": False}, status_code=422)
+    try:
+        presets = get_presets(ptz_url, profile_token, username=username, password=password)
+    except OnvifInspectionError as exc:
+        return _secured_json({"status": exc.code, "message": exc.message, "ptz_available": True, "presets": []})
+    return _secured_json({"status": "ok", "ptz_available": True, "presets": presets})
 
 
 @app.post("/internal/cameras/{camera_uuid}/ptz/presets/{preset_token}/goto", include_in_schema=False)

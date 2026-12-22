@@ -373,6 +373,30 @@ PTZ_EMPTY_OK = b"""<?xml version="1.0"?>
  <s:Body><tptz:ContinuousMoveResponse xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"/></s:Body>
 </s:Envelope>"""
 
+PTZ_SERVICES_TWO_CANDIDATES = b"""<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+ xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+ <s:Body><tds:GetServicesResponse><tds:Service>
+  <tds:Namespace>http://www.onvif.org/ver20/ptz/wsdl</tds:Namespace>
+  <tds:XAddr>http://192.168.10.20:2020/onvif/ptz_service</tds:XAddr>
+ </tds:Service></tds:GetServicesResponse></s:Body>
+</s:Envelope>"""
+
+PROFILES_WITH_PTZ_LINK = b"""<?xml version="1.0"?>
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+ xmlns:trt="http://www.onvif.org/ver10/media/wsdl"
+ xmlns:tt="http://www.onvif.org/ver10/schema">
+ <env:Body><trt:GetProfilesResponse>
+  <trt:Profiles token="profile_main"><tt:Name>Main stream</tt:Name>
+   <tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding></tt:VideoEncoderConfiguration>
+  </trt:Profiles>
+  <trt:Profiles token="profile_ptz"><tt:Name>PTZ stream</tt:Name>
+   <tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding></tt:VideoEncoderConfiguration>
+   <tt:PTZConfiguration token="ptz0"><tt:Name>ptz0</tt:Name></tt:PTZConfiguration>
+  </trt:Profiles>
+ </trt:GetProfilesResponse></env:Body>
+</env:Envelope>"""
+
 
 class OnvifPtzClientTests(unittest.TestCase):
     def test_discover_ptz_service_finds_and_sanitizes_xaddr(self) -> None:
@@ -443,6 +467,112 @@ class OnvifPtzClientTests(unittest.TestCase):
 
         self.assertIn(b"profile_main", requests[0].data)
         self.assertIn(b"<tptz:Stop>", requests[0].data)
+
+    def test_discover_ptz_service_skips_a_candidate_that_does_not_respond_correctly(self) -> None:
+        # The declared XAddr 404s (a camera advertising a path that doesn't
+        # actually work); discovery must fall through to the next candidate
+        # (a guessed path) instead of trusting the declared one blindly.
+        calls = []
+
+        def respond(request, timeout):
+            calls.append(request.full_url)
+            body = request.data.decode("utf-8")
+            if "GetServices" in body:
+                return FakeResponse(PTZ_SERVICES_TWO_CANDIDATES)
+            if request.full_url == "http://192.168.10.20:2020/onvif/ptz_service":
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b""))
+            return FakeResponse(PTZ_CONFIGURATIONS)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            ptz_url = onvif_client.discover_ptz_service(
+                "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
+            )
+
+        self.assertEqual(ptz_url, "http://192.168.10.20:2020/onvif/PTZ")
+        self.assertIn("http://192.168.10.20:2020/onvif/ptz_service", calls)
+
+    def test_discover_ptz_service_raises_when_every_candidate_fails(self) -> None:
+        def respond(request, timeout):
+            body = request.data.decode("utf-8")
+            if "GetServices" in body:
+                return FakeResponse(PTZ_SERVICES)
+            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b""))
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            with self.assertRaises(onvif_client.OnvifInspectionError) as raised:
+                onvif_client.discover_ptz_service(
+                    "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
+                )
+
+        self.assertEqual(raised.exception.code, "onvif_error")
+
+    def test_select_ptz_profile_keeps_preferred_token_when_it_is_ptz_capable(self) -> None:
+        def respond(request, timeout):
+            body = request.data.decode("utf-8")
+            if "GetServices" in body:
+                return FakeResponse(SERVICES)
+            return FakeResponse(PROFILES_WITH_PTZ_LINK)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            profile_token = onvif_client.select_ptz_profile(
+                "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20", "profile_ptz"
+            )
+
+        self.assertEqual(profile_token, "profile_ptz")
+
+    def test_select_ptz_profile_switches_away_from_a_profile_with_no_ptz_link(self) -> None:
+        def respond(request, timeout):
+            body = request.data.decode("utf-8")
+            if "GetServices" in body:
+                return FakeResponse(SERVICES)
+            return FakeResponse(PROFILES_WITH_PTZ_LINK)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            profile_token = onvif_client.select_ptz_profile(
+                "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20", "profile_main"
+            )
+
+        self.assertEqual(profile_token, "profile_ptz")
+
+    def test_select_ptz_profile_falls_back_to_preferred_when_no_link_is_reported(self) -> None:
+        # Some cameras (e.g. cheap XMeye/Xiongmai stacks) support PTZ without
+        # reporting a PTZConfiguration link on any profile; previously-working
+        # cameras like that must keep using their stored profile token.
+        def respond(request, timeout):
+            body = request.data.decode("utf-8")
+            if "GetServices" in body:
+                return FakeResponse(SERVICES)
+            return FakeResponse(PROFILES)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            profile_token = onvif_client.select_ptz_profile(
+                "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20", "profile_sub"
+            )
+
+        self.assertEqual(profile_token, "profile_sub")
+
+    def test_continuous_move_without_timeout_omits_timeout_element(self) -> None:
+        requests = []
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=lambda r, timeout: requests.append(r) or FakeResponse(PTZ_EMPTY_OK)):
+            onvif_client.continuous_move("http://192.168.10.20:2020/onvif/ptz_service", "profile_main", pan=1.0, tilt=0.0)
+
+        self.assertNotIn(b"Timeout", requests[0].data)
+
+    def test_continuous_move_with_timeout_sends_camera_side_timeout(self) -> None:
+        requests = []
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=lambda r, timeout: requests.append(r) or FakeResponse(PTZ_EMPTY_OK)):
+            onvif_client.continuous_move(
+                "http://192.168.10.20:2020/onvif/ptz_service",
+                "profile_main",
+                pan=1.0,
+                tilt=0.0,
+                move_timeout_seconds=2.0,
+            )
+
+        body = requests[0].data.decode("utf-8")
+        self.assertIn("<tptz:Timeout>PT2S</tptz:Timeout>", body)
 
     def test_goto_preset_posts_profile_and_preset_tokens(self) -> None:
         requests = []

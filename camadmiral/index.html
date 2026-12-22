@@ -3346,53 +3346,88 @@
     }
 
     let ptzCameraUuid = null;
-    let ptzMoving = false;
+    let ptzHeld = false;
+    let ptzRenewTimer = null;
+    let ptzLastVector = {pan: 0, tilt: 0, zoom: 0};
+    // Requests are chained (never fired concurrently) so a Stop issued right
+    // after a Move always reaches the server after that Move's request has
+    // actually gone out — a quick tap can't let Stop overtake Move on the
+    // wire and leave the camera moving after the button was released.
+    let ptzRequestChain = Promise.resolve();
+    const PTZ_RENEW_INTERVAL_MS = 1200; // well inside the server's PTZ_MOVE_TIMEOUT_SECONDS camera-side timeout
 
     function ptzHide() {
+      ptzStop(); // defensive: make sure whichever camera was open gets a real Stop
       ptzCameraUuid = null;
-      ptzMoving = false;
       ptzConsole.hidden = true;
       ptzPresetSelect.innerHTML = "";
     }
 
-    async function ptzRequest(path, actionHeader, body) {
+    function ptzRequest(cameraUuid, path, actionHeader, body) {
       const headers = {"X-CamAdmiral-Action": actionHeader};
       if (body !== undefined) headers["Content-Type"] = "application/json";
-      const response = await fetch(`/internal/cameras/${encodeURIComponent(ptzCameraUuid)}/${path}`, {
+      return fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/${path}`, {
         method: "POST",
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined
       });
-      return response;
+    }
+
+    function ptzEnqueue(path, actionHeader, body) {
+      if (!ptzCameraUuid) return ptzRequestChain;
+      const cameraUuid = ptzCameraUuid;
+      ptzRequestChain = ptzRequestChain.then(() => ptzRequest(cameraUuid, path, actionHeader, body).catch(() => {}));
+      return ptzRequestChain;
+    }
+
+    function ptzSendMove() {
+      const {pan, tilt, zoom} = ptzLastVector;
+      ptzEnqueue("ptz/move", "ptz-move", {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5});
     }
 
     function ptzMove(pan, tilt, zoom = 0) {
       if (!ptzCameraUuid) return;
-      ptzMoving = true;
-      ptzRequest("ptz/move", "ptz-move", {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5}).catch(() => {});
+      ptzLastVector = {pan, tilt, zoom};
+      ptzHeld = true;
+      ptzSendMove();
+      if (ptzRenewTimer) window.clearInterval(ptzRenewTimer);
+      // The camera auto-stops PTZ_MOVE_TIMEOUT_SECONDS after our last Move, so
+      // resend it periodically while the button stays held to keep the motion
+      // continuous; this also means a lost renew just lets the camera stop on
+      // its own a couple of seconds later, instead of moving forever.
+      ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(); }, PTZ_RENEW_INTERVAL_MS);
     }
 
     function ptzStop() {
-      if (!ptzCameraUuid || !ptzMoving) return;
-      ptzMoving = false;
-      ptzRequest("ptz/stop", "ptz-stop").catch(() => {});
+      if (ptzRenewTimer) { window.clearInterval(ptzRenewTimer); ptzRenewTimer = null; }
+      ptzHeld = false;
+      // Always enqueue a real Stop call, even if we don't think anything is
+      // moving right now (an earlier Move may have failed silently, or this
+      // may be a defensive Stop before closing the view) — Stop is cheap and
+      // safety-critical, so we never skip sending it on a guess.
+      ptzEnqueue("ptz/stop", "ptz-stop");
     }
 
     async function ptzCheckAndShow(cameraUuid) {
       ptzCameraUuid = cameraUuid;
+      ptzPresetSelect.innerHTML = "";
+      ptzConsole.hidden = true;
       try {
         const response = await fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/ptz/presets`);
         if (ptzCameraUuid !== cameraUuid) return;
-        if (!response.ok) { ptzConsole.hidden = true; return; }
-        const result = await response.json();
-        if (ptzCameraUuid !== cameraUuid || result.status !== "ok") { ptzConsole.hidden = true; return; }
-        ptzPresetSelect.innerHTML = "";
+        const result = await response.json().catch(() => null);
+        if (ptzCameraUuid !== cameraUuid || !result || !result.ptz_available) return;
         for (const preset of result.presets || []) {
           const option = document.createElement("option");
           option.value = preset.token;
           option.textContent = preset.name || preset.token;
           ptzPresetSelect.appendChild(option);
         }
+        // Movement stays usable even when this camera has no (or unreadable)
+        // presets — only the preset picker itself is disabled in that case.
+        const hasPresets = (result.presets || []).length > 0;
+        ptzPresetSelect.disabled = !hasPresets;
+        ptzPresetGo.disabled = !hasPresets;
         ptzConsole.hidden = false;
       } catch (error) {
         ptzConsole.hidden = true;
@@ -3417,7 +3452,7 @@
     ptzConsole.querySelector("[data-ptz-stop]").addEventListener("click", ptzStop);
     ptzPresetGo.addEventListener("click", () => {
       if (!ptzCameraUuid || !ptzPresetSelect.value) return;
-      ptzRequest(`ptz/presets/${encodeURIComponent(ptzPresetSelect.value)}/goto`, "ptz-goto-preset").catch(() => {});
+      ptzEnqueue(`ptz/presets/${encodeURIComponent(ptzPresetSelect.value)}/goto`, "ptz-goto-preset");
     });
 
     function pumpLiveBuffer() {

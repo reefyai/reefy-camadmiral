@@ -281,6 +281,13 @@ def _ptz_configurations(root: ET.Element) -> list[dict[str, Any]]:
     return configurations
 
 
+def _child_token(element: ET.Element, name: str) -> str | None:
+    for child in element.iter():
+        if _local_name(child.tag) == name:
+            return child.attrib.get("token") or child.attrib.get("Token")
+    return None
+
+
 def _presets(root: ET.Element) -> list[dict[str, Any]]:
     presets: list[dict[str, Any]] = []
     for element in root.iter():
@@ -334,6 +341,7 @@ def _profiles(root: ET.Element) -> list[dict[str, Any]]:
                 "fps": _to_float(_first_text(encoder, "FrameRateLimit")) if encoder is not None else 0,
                 "bitrate_kbps": _to_int(_first_text(encoder, "BitrateLimit")) if encoder is not None else 0,
                 "uri": None,
+                "ptz_configuration_token": _child_token(element, "PTZConfiguration"),
             }
         )
         if len(profiles) >= MAX_PROFILES:
@@ -455,8 +463,15 @@ def discover_ptz_service(
     timeout: float = 4.0,
     username: str | None = None,
     password: str | None = None,
-) -> str | None:
-    """Return the camera's ONVIF PTZ service URL, or None if it has no PTZ node."""
+) -> str:
+    """Return the camera's ONVIF PTZ service URL.
+
+    Tries every advertised or guessed PTZ endpoint in turn and only accepts
+    one that actually answers a PTZ call (GetConfigurations), instead of
+    trusting the first syntactically-safe URL — some cameras advertise a path
+    that turns out to 404, and a plain guess should not be taken on faith.
+    Raises OnvifInspectionError when no candidate endpoint works.
+    """
     services = _soap_post(
         device_url,
         f"{DEVICE_NAMESPACE}/GetServices",
@@ -465,10 +480,82 @@ def discover_ptz_service(
         username,
         password,
     )
+    last_error: OnvifInspectionError | None = None
     for value in _ptz_service_urls(services, device_url):
-        if safe := _safe_service_url(value, candidate_ip):
-            return safe
-    return None
+        safe_url = _safe_service_url(value, candidate_ip)
+        if not safe_url:
+            continue
+        try:
+            _soap_post(
+                safe_url,
+                f"{PTZ_NAMESPACE}/GetConfigurations",
+                "<tptz:GetConfigurations/>",
+                timeout,
+                username,
+                password,
+            )
+        except OnvifInspectionError as exc:
+            if exc.code == "credentials_required":
+                raise
+            last_error = exc
+            continue
+        return safe_url
+    if last_error:
+        raise last_error
+    raise OnvifInspectionError("ptz_unavailable", "Camera does not advertise a working ONVIF PTZ service")
+
+
+def select_ptz_profile(
+    device_url: str,
+    candidate_ip: str,
+    preferred_profile_token: str | None,
+    timeout: float = 4.0,
+    username: str | None = None,
+    password: str | None = None,
+) -> str:
+    """Pick a profile token that is actually linked to a PTZ configuration.
+
+    Some cameras report the link (a <PTZConfiguration> under the profile) and
+    some don't even though PTZ still works on them, so this only overrides
+    preferred_profile_token when the camera's own profiles clearly point to a
+    different, PTZ-capable profile; otherwise it falls back to
+    preferred_profile_token so already-working cameras are unaffected.
+    """
+    services = _soap_post(
+        device_url,
+        f"{DEVICE_NAMESPACE}/GetServices",
+        "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability></tds:GetServices>",
+        timeout,
+        username,
+        password,
+    )
+    for media_url in _media_service_urls(services, device_url):
+        safe_media_url = _safe_service_url(media_url, candidate_ip)
+        if not safe_media_url:
+            continue
+        try:
+            response = _soap_post(
+                safe_media_url,
+                f"{MEDIA_NAMESPACE}/GetProfiles",
+                "<trt:GetProfiles/>",
+                timeout,
+                username,
+                password,
+            )
+        except OnvifInspectionError as exc:
+            if exc.code == "credentials_required":
+                raise
+            continue
+        profiles = _profiles(response)
+        ptz_profiles = [profile for profile in profiles if profile.get("ptz_configuration_token")]
+        if not ptz_profiles:
+            continue
+        if any(profile["token"] == preferred_profile_token for profile in ptz_profiles):
+            return str(preferred_profile_token)
+        return str(ptz_profiles[0]["token"])
+    if preferred_profile_token:
+        return preferred_profile_token
+    raise OnvifInspectionError("no_profiles", "Camera has no ONVIF stream profile on file")
 
 
 def get_ptz_configurations(
@@ -506,11 +593,19 @@ def continuous_move(
     pan: float,
     tilt: float,
     zoom: float = 0.0,
+    move_timeout_seconds: float | None = None,
     timeout: float = 4.0,
     username: str | None = None,
     password: str | None = None,
 ) -> None:
+    """Start a PTZ move. When move_timeout_seconds is given, the camera itself
+    stops the movement after that long even if our own Stop call never
+    arrives (lost network, crashed tab, …) — a camera-side safety net rather
+    than relying only on us remembering to send Stop."""
     pan, tilt, zoom = _safe_speed(pan), _safe_speed(tilt), _safe_speed(zoom)
+    timeout_element = (
+        f"<tptz:Timeout>PT{move_timeout_seconds:g}S</tptz:Timeout>" if move_timeout_seconds else ""
+    )
     body = (
         "<tptz:ContinuousMove>"
         f"<tptz:ProfileToken>{escape(profile_token)}</tptz:ProfileToken>"
@@ -519,6 +614,7 @@ def continuous_move(
         'space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace"/>'
         f'<tt:Zoom x="{zoom}" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace"/>'
         "</tptz:Velocity>"
+        f"{timeout_element}"
         "</tptz:ContinuousMove>"
     )
     _soap_post(ptz_url, f"{PTZ_NAMESPACE}/ContinuousMove", body, timeout, username, password)

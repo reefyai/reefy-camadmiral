@@ -3369,5 +3369,141 @@ class FrigateRelayRecoverySerializationTests(unittest.TestCase):
             self.assertEqual([True], ownership)
 
 
+class PtzApiTests(unittest.TestCase):
+    @staticmethod
+    def payload(response) -> dict:
+        return json.loads(response.body)
+
+    @staticmethod
+    def _repository(profile_token: str = "profile-main", credentials=("admin", "secret")):
+        repository = Mock(**{"camera_identity_links.return_value": {}})
+        repository.camera.return_value = {"camera_uuid": "camera-1", "candidate_uuid": "candidate-1"}
+        repository.adoption_for_candidate.return_value = {"streams": [{"profile_token": profile_token}]}
+        repository.credentials_for_candidate.return_value = credentials
+        return repository
+
+    @staticmethod
+    def _candidate(**overrides) -> dict:
+        return {
+            "candidate_uuid": "candidate-1",
+            "ip": "192.168.10.20",
+            "status": "online",
+            "onvif": {"service_urls": ["http://192.168.10.20/onvif/device_service"]},
+        } | overrides
+
+    def test_move_requires_the_action_header(self) -> None:
+        with self.assertRaises(app_module.HTTPException) as raised:
+            app_module.ptz_move("camera-1", app_module.CameraPtzMoveRequest(pan=0, tilt=0, zoom=0), None)
+        self.assertEqual(raised.exception.status_code, 400)
+
+    def test_move_resolves_a_ptz_capable_profile_and_sends_a_camera_side_timeout(self) -> None:
+        repository = self._repository()
+        with (
+            patch.object(app_module, "_repository", return_value=repository),
+            patch.object(app_module, "_find_candidate", return_value=self._candidate()),
+            patch.object(app_module, "device_service_url", return_value="http://192.168.10.20/onvif/device_service"),
+            patch.object(app_module, "discover_ptz_service", return_value="http://192.168.10.20/onvif/ptz") as discover,
+            patch.object(app_module, "select_ptz_profile", return_value="profile-ptz") as select_profile,
+            patch.object(app_module, "continuous_move") as move,
+        ):
+            response = app_module.ptz_move(
+                "camera-1", app_module.CameraPtzMoveRequest(pan=0.5, tilt=-0.2, zoom=0.0), "ptz-move"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.payload(response)["status"], "moving")
+        discover.assert_called_once_with(
+            "http://192.168.10.20/onvif/device_service", "192.168.10.20", username="admin", password="secret"
+        )
+        # The stored profile token ("profile-main") must be re-validated against
+        # the camera's own PTZ-capable profiles rather than used blindly.
+        select_profile.assert_called_once_with(
+            "http://192.168.10.20/onvif/device_service",
+            "192.168.10.20",
+            "profile-main",
+            username="admin",
+            password="secret",
+        )
+        move.assert_called_once_with(
+            "http://192.168.10.20/onvif/ptz",
+            "profile-ptz",
+            0.5,
+            -0.2,
+            0.0,
+            move_timeout_seconds=app_module.PTZ_MOVE_TIMEOUT_SECONDS,
+            username="admin",
+            password="secret",
+        )
+
+    def test_move_rejects_an_offline_camera_without_touching_onvif(self) -> None:
+        repository = self._repository()
+        with (
+            patch.object(app_module, "_repository", return_value=repository),
+            patch.object(app_module, "_find_candidate", return_value=self._candidate(status="offline")),
+            patch.object(app_module, "continuous_move") as move,
+        ):
+            response = app_module.ptz_move(
+                "camera-1", app_module.CameraPtzMoveRequest(pan=0, tilt=0, zoom=0), "ptz-move"
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.payload(response)["status"], "offline")
+        move.assert_not_called()
+
+    def test_stop_resolves_the_same_way_as_move_and_is_safe_to_call_unconditionally(self) -> None:
+        # The UI now sends Stop defensively (closing the view, a prior failed
+        # Move, a plain click) rather than only when it believes the camera is
+        # moving, so Stop must always resolve and send the command the same
+        # way Move does, with no extra "is it actually moving" state here.
+        repository = self._repository()
+        with (
+            patch.object(app_module, "_repository", return_value=repository),
+            patch.object(app_module, "_find_candidate", return_value=self._candidate()),
+            patch.object(app_module, "device_service_url", return_value="http://192.168.10.20/onvif/device_service"),
+            patch.object(app_module, "discover_ptz_service", return_value="http://192.168.10.20/onvif/ptz"),
+            patch.object(app_module, "select_ptz_profile", return_value="profile-ptz"),
+            patch.object(app_module, "ptz_stop") as stop_call,
+        ):
+            first = app_module.ptz_stop_endpoint("camera-1", "ptz-stop")
+            second = app_module.ptz_stop_endpoint("camera-1", "ptz-stop")
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(stop_call.call_count, 2)
+        stop_call.assert_called_with(
+            "http://192.168.10.20/onvif/ptz", "profile-ptz", username="admin", password="secret"
+        )
+
+    def test_presets_reports_ptz_unavailable_when_the_camera_has_no_profile_on_file(self) -> None:
+        repository = self._repository()
+        repository.adoption_for_candidate.return_value = None
+        with patch.object(app_module, "_repository", return_value=repository):
+            response = app_module.ptz_presets("camera-1")
+
+        body = self.payload(response)
+        self.assertFalse(body["ptz_available"])
+
+    def test_presets_keeps_ptz_available_when_get_presets_itself_is_unsupported(self) -> None:
+        # Movement must stay usable even on a camera whose PTZ service exists
+        # but rejects GetPresets specifically — only the preset list is empty.
+        repository = self._repository()
+        with (
+            patch.object(app_module, "_repository", return_value=repository),
+            patch.object(app_module, "_find_candidate", return_value=self._candidate()),
+            patch.object(app_module, "device_service_url", return_value="http://192.168.10.20/onvif/device_service"),
+            patch.object(app_module, "discover_ptz_service", return_value="http://192.168.10.20/onvif/ptz"),
+            patch.object(app_module, "select_ptz_profile", return_value="profile-ptz"),
+            patch.object(
+                app_module, "get_presets", side_effect=OnvifInspectionError("onvif_error", "Not supported")
+            ),
+        ):
+            response = app_module.ptz_presets("camera-1")
+
+        self.assertEqual(response.status_code, 200)
+        body = self.payload(response)
+        self.assertTrue(body["ptz_available"])
+        self.assertEqual(body["presets"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
