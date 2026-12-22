@@ -364,6 +364,12 @@ def _safe_rtsp_uri(value: str, candidate_ip: str) -> str | None:
     return urllib.parse.urlunsplit(parsed._replace(netloc=display_host, fragment=""))
 
 
+def device_service_url(candidate: dict[str, Any]) -> str:
+    """Return the candidate's validated ONVIF device service URL, for callers that
+    only need PTZ/other service discovery without a full media-profile inspection."""
+    return _safe_candidate_url(candidate)
+
+
 def inspect_onvif_candidate(
     candidate: dict[str, Any],
     timeout: float = 4.0,
