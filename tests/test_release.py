@@ -68,11 +68,7 @@ class ReleaseMetadataTests(unittest.TestCase):
                     continue
                 with self.subTest(workflow=workflow, job=job_id):
                     selector = job["runs-on"]
-                    if workflow == 'release-gate.yml' and job_id == 'address-recovery':
-                        self.assertEqual(selector, ['self-hosted', 'Linux', 'X64', 'big-bird'])
-                        self.assertIn('head.repo.full_name == github.repository', job['if'])
-                        continue
-                    if (workflow == 'stalled-snapshot.yml' and job_id == 'stall-recovery') or (workflow == 'release-gate.yml' and job_id == 'frigate-audio'):
+                    if workflow == 'stalled-snapshot.yml' and job_id == 'stall-recovery':
                         self.assertIn('head.repo.full_name == github.repository', job['if'])
                         self.assertIsInstance(selector, str)
                         self.assertIn('inputs.github_hosted', selector)
@@ -83,15 +79,19 @@ class ReleaseMetadataTests(unittest.TestCase):
                     self.assertIn('"self-hosted","Linux","X64","big-bird"', selector)
                     self.assertNotIn('"large"', selector)
                     self.assertIn("inputs.github_hosted", selector)
-                    self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", selector)
+                    if workflow == 'release-gate.yml':
+                        self.assertIn("github.event_name == 'pull_request'", selector)
+                        self.assertNotIn("pull_request.head.repo.full_name", selector)
+                    else:
+                        self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", selector)
                     self.assertIn('["ubuntu-latest"]', selector)
         self.assertNotIn('tags: ["v*"]', gate)
 
     def test_explicit_hosted_fallback_reaches_reusable_jobs_and_publication(self):
         workflows = ROOT / '.github' / 'workflows'
         gate = yaml.safe_load((workflows / 'release-gate.yml').read_text())
-        for job in ('runtime-resume', 'rtsp-retention'):
-            self.assertEqual('${{ inputs.github_hosted || false }}', gate['jobs'][job]['with']['github_hosted'])
+        for job in ('runtime-resume', 'rtsp-retention', 'batch-import', 'stalled-snapshot'):
+            self.assertEqual("${{ inputs.github_hosted || github.event_name == 'pull_request' }}", gate['jobs'][job]['with']['github_hosted'])
         for filename in ('rtsp-retention.yml', 'frigate-runtime-resume.yml', 'release.yml'):
             document = yaml.safe_load((workflows / filename).read_text())
             triggers = document.get('on', document.get(True))
