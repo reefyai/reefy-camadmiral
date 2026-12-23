@@ -1027,7 +1027,7 @@
             <button type="button" data-pan="0" data-tilt="1" aria-label="Up">↑</button>
             <button type="button" data-pan="1" data-tilt="1" aria-label="Up-right">↗</button>
             <button type="button" data-pan="-1" data-tilt="0" aria-label="Left">←</button>
-            <button type="button" class="ptz-stop" data-ptz-stop aria-label="Stop">⏹</button>
+            <button type="button" class="ptz-stop" data-ptz-stop aria-label="Stop" title="Stop camera movement">⏹</button>
             <button type="button" data-pan="1" data-tilt="0" aria-label="Right">→</button>
             <button type="button" data-pan="-1" data-tilt="-1" aria-label="Down-left">↙</button>
             <button type="button" data-pan="0" data-tilt="-1" aria-label="Down">↓</button>
@@ -1040,7 +1040,7 @@
           </div>
           <div class="ptz-presets">
             <select id="ptz-preset-select" aria-label="PTZ preset"></select>
-            <button type="button" id="ptz-preset-go">Go</button>
+            <button type="button" id="ptz-preset-go" title="Move to the selected preset">Go</button>
           </div>
         </div>
         </div>
@@ -3417,6 +3417,7 @@
         if (ptzCameraUuid !== cameraUuid) return;
         const result = await response.json().catch(() => null);
         if (ptzCameraUuid !== cameraUuid || !result || !result.ptz_available) return;
+        ptzConsole.querySelector(".ptz-zoom").hidden = result.continuous_zoom === false;
         for (const preset of result.presets || []) {
           const option = document.createElement("option");
           option.value = preset.token;
@@ -3426,6 +3427,7 @@
         // Movement stays usable even when this camera has no (or unreadable)
         // presets — only the preset picker itself is disabled in that case.
         const hasPresets = (result.presets || []).length > 0;
+        ptzPresetSelect.parentElement.hidden = !hasPresets;
         ptzPresetSelect.disabled = !hasPresets;
         ptzPresetGo.disabled = !hasPresets;
         ptzConsole.hidden = false;

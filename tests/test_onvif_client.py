@@ -588,6 +588,30 @@ class OnvifPtzClientTests(unittest.TestCase):
         self.assertIn("profile_main", body)
         self.assertIn("<tptz:PresetToken>1</tptz:PresetToken>", body)
 
+    def test_ptz_node_limits_and_zoom_spaces(self):
+        for space, zoom in [("AbsoluteZoomPositionSpace", False), ("ContinuousZoomVelocitySpace", True)]:
+            root = onvif_client.ET.fromstring(
+                f"<PTZNode><SupportedPTZSpaces><{space}/></SupportedPTZSpaces>"
+                "<MaximumNumberOfPresets>8</MaximumNumberOfPresets></PTZNode>"
+            )
+            with patch.object(onvif_client, "_soap_post", return_value=root) as post:
+                caps = onvif_client.ptz_capabilities("camera")
+            self.assertEqual(caps, {"max_presets": 8, "continuous_zoom": zoom})
+            self.assertEqual(post.call_args.args[1], onvif_client.PTZ_NAMESPACE + "/GetNodes")
+
+    def test_ptz_ambiguous_nodes_do_not_inherit_the_first_limit(self):
+        root = onvif_client.ET.fromstring(
+            "<Nodes><PTZNode><MaximumNumberOfPresets>0</MaximumNumberOfPresets></PTZNode><PTZNode/></Nodes>"
+        )
+        with patch.object(onvif_client, "_soap_post", return_value=root):
+            self.assertEqual(onvif_client.ptz_capabilities("camera"), {})
+
+    def test_ptz_preset_list_keeps_slots_above_32(self):
+        root = onvif_client.ET.fromstring(
+            "<Presets>" + "".join(f'<Preset token="{i}"/>' for i in range(64)) + "</Presets>"
+        )
+        self.assertEqual(len(onvif_client._presets(root)), 64)
+
 
 if __name__ == "__main__":
     unittest.main()
