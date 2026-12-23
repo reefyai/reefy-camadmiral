@@ -670,6 +670,67 @@ ptzCameraUuid = 'camera-1';
 """
         self._run(script)
 
+    def test_save_first_position_and_ignore_late_camera_responses(self) -> None:
+        start = self.html.index("    function ptzAddOption")
+        stop = self.html.index("    ptzSave.addEventListener", start)
+        self._run("""
+const assert = require("node:assert/strict");
+let liveSession = 1;
+const zoom = {};
+const ptzConsole = {querySelector: () => zoom};
+const ptzSave = {}, ptzName = {}, ptzSubmit = {}, ptzFeedback = {}, ptzPresetGo = {};
+const document = {createElement: () => ({})};
+const ptzPresetSelect = {
+  options: [], parentElement: {},
+  set innerHTML(value) { this.options = []; },
+  appendChild(option) { this.options.push(option); }
+};
+const posts = [];
+let limit = 1;
+let reply = {token: "new"};
+const fetch = async (url, options) => {
+  if (!options) return {json: async () => ({
+    status: "ok", ptz_available: true, continuous_zoom: false, max_presets: limit, presets: []
+  })};
+  posts.push(options);
+  return {ok: !!reply.token, json: async () => reply};
+};
+const submit = () => ptzSavePosition({preventDefault() {}});
+HELPER
+CONTROLS
+(async () => {
+  await ptzCheckAndShow("first");
+  assert.equal(zoom.hidden, true);
+  assert.equal(ptzPresetSelect.parentElement.hidden, true);
+  assert.equal(ptzSave.hidden, false);
+  ptzName.value = " Desk ";
+  await Promise.all([submit(), submit()]);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].headers["X-CamAdmiral-Action"], "ptz-save-preset");
+  assert.deepEqual(JSON.parse(posts[0].body), {name: "Desk"});
+  assert.equal(ptzPresetSelect.value, "new");
+  assert.equal(ptzPresetGo.disabled, false);
+  assert.equal(ptzSave.hidden, true);
+  liveSession++;
+  await ptzCheckAndShow("second");
+  reply = {status: "duplicate_name"};
+  ptzName.value = "Door";
+  await submit();
+  assert.equal(ptzName.value, "Door");
+  assert.equal(ptzPresetSelect.options.length, 0);
+  assert.match(ptzFeedback.textContent, /another name/);
+  reply = {token: "late"};
+  const pending = submit();
+  liveSession++;
+  limit = 0;
+  await ptzCheckAndShow("third");
+  await pending;
+  assert.equal(ptzPresetSelect.options.length, 0);
+  assert.equal(ptzSave.hidden, true);
+  assert.equal(ptzConsole.hidden, false);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""".replace("CONTROLS", self.html[start:stop]))
+
     def test_move_includes_camera_side_timeout_and_renews_while_held(self) -> None:
         self.assertIn("PTZ_RENEW_INTERVAL_MS = 1200", self.html)
         self.assertIn("ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(); }, PTZ_RENEW_INTERVAL_MS);", self.html)
