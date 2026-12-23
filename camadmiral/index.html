@@ -583,6 +583,7 @@
     }
     .live-status.error { color: #fcd34d; }
     .ptz-console {
+      max-width: min(184px, calc(100% - 20px)); max-height: calc(100% - 20px); overflow: auto;
       position: absolute; left: 10px; bottom: 10px; z-index: 3; display: flex; flex-direction: column;
       gap: 8px; padding: 10px; border: 1px solid rgba(226, 232, 240, .25); border-radius: 10px;
       background: rgba(3, 10, 18, .78); backdrop-filter: blur(2px);
@@ -600,7 +601,11 @@
     .ptz-zoom { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #a9bac6; }
     .ptz-zoom button { width: 26px; height: 26px; }
     .ptz-presets { display: flex; gap: 6px; }
-    .ptz-presets select {
+    .ptz-presets input { width: 100px; }
+    .ptz-presets button:disabled { opacity: .6; cursor: default; }
+    #ptz-feedback { color: #e2e8f0; font-size: 12px; overflow-wrap: anywhere; }
+    #ptz-feedback:empty { display: none; }
+    .ptz-presets select, .ptz-presets input {
       flex: 1; min-width: 0; border: 1px solid rgba(148, 163, 184, .2); border-radius: 6px;
       background: rgba(12, 26, 42, .9); color: #eef5f8; font-size: 11px; padding: 4px;
     }
@@ -1038,10 +1043,15 @@
             <span>Zoom</span>
             <button type="button" data-zoom="1" aria-label="Zoom in">+</button>
           </div>
-          <div class="ptz-presets">
+          <div class="ptz-presets" hidden>
             <select id="ptz-preset-select" aria-label="PTZ preset"></select>
             <button type="button" id="ptz-preset-go" title="Move to the selected preset">Go</button>
           </div>
+          <form class="ptz-presets" id="ptz-save" hidden>
+            <input aria-label="New preset name" placeholder="Preset name" maxlength="64" required autocomplete="off">
+            <button type="submit" title="Save current camera position">Save</button>
+          </form>
+          <span id="ptz-feedback" role="status"></span>
         </div>
         </div>
       </div>
@@ -1124,6 +1134,10 @@
     const ptzConsole = document.querySelector("#ptz-console");
     const ptzPresetSelect = document.querySelector("#ptz-preset-select");
     const ptzPresetGo = document.querySelector("#ptz-preset-go");
+    const ptzSave = document.querySelector("#ptz-save");
+    const ptzName = ptzSave.querySelector("input");
+    const ptzSubmit = ptzSave.querySelector("button");
+    const ptzFeedback = document.querySelector("#ptz-feedback");
     const appVersion = document.querySelector("#app-version");
     const availabilityTooltip = document.querySelector("#availability-tooltip");
     let busy = false;
@@ -3408,33 +3422,82 @@
       ptzEnqueue("ptz/stop", "ptz-stop");
     }
 
+    function ptzAddOption(preset) {
+      const option = document.createElement("option");
+      option.value = preset.token;
+      option.textContent = preset.name || preset.token;
+      ptzPresetSelect.appendChild(option);
+    }
+
+    function ptzUpdateControls() {
+      const count = ptzPresetSelect.options.length;
+      const hasPresets = count > 0;
+      ptzPresetSelect.parentElement.hidden = !hasPresets;
+      ptzPresetSelect.disabled = !hasPresets;
+      ptzPresetGo.disabled = !hasPresets;
+      ptzSave.hidden = count >= ptzLimit;
+      if (ptzLimit > 0 && count >= ptzLimit) ptzFeedback.textContent = "All preset slots are in use.";
+    }
+
+    let ptzLimit = 0;
     async function ptzCheckAndShow(cameraUuid) {
+      const session = liveSession;
       ptzCameraUuid = cameraUuid;
       ptzPresetSelect.innerHTML = "";
       ptzConsole.hidden = true;
+      ptzFeedback.textContent = "";
+      ptzName.value = "";
+      ptzSubmit.disabled = ptzName.disabled = false;
       try {
         const response = await fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/ptz/presets`);
-        if (ptzCameraUuid !== cameraUuid) return;
         const result = await response.json().catch(() => null);
+        if (session !== liveSession) return;
         if (ptzCameraUuid !== cameraUuid || !result || !result.ptz_available) return;
         ptzConsole.querySelector(".ptz-zoom").hidden = result.continuous_zoom === false;
-        for (const preset of result.presets || []) {
-          const option = document.createElement("option");
-          option.value = preset.token;
-          option.textContent = preset.name || preset.token;
-          ptzPresetSelect.appendChild(option);
-        }
-        // Movement stays usable even when this camera has no (or unreadable)
-        // presets — only the preset picker itself is disabled in that case.
-        const hasPresets = (result.presets || []).length > 0;
-        ptzPresetSelect.parentElement.hidden = !hasPresets;
-        ptzPresetSelect.disabled = !hasPresets;
-        ptzPresetGo.disabled = !hasPresets;
+        for (const preset of result.presets || []) ptzAddOption(preset);
+        ptzLimit = result.status === "ok" ? result.max_presets || 0 : 0;
+        ptzUpdateControls();
         ptzConsole.hidden = false;
       } catch (error) {
-        ptzConsole.hidden = true;
+        if (session === liveSession) ptzConsole.hidden = true;
       }
     }
+
+    async function ptzSavePosition(event) {
+      event.preventDefault();
+      const name = ptzName.value.trim();
+      if (!ptzCameraUuid || ptzSave.hidden || ptzSubmit.disabled) return;
+      if (!name) {
+        ptzFeedback.textContent = "Enter a preset name.";
+        return;
+      }
+      const session = liveSession;
+      ptzSubmit.disabled = ptzName.disabled = true;
+      ptzFeedback.textContent = "Saving…";
+      if (ptzHeld) ptzStop();
+      try {
+        const response = await ptzEnqueue("ptz/presets", "ptz-save-preset", {name});
+        const result = await response.json();
+        if (session !== liveSession) return;
+        if (!response.ok || !result.token) {
+          ptzFeedback.textContent = result.status === "duplicate_name" ? "Choose another name."
+            : result.status === "presets_full" ? "All preset slots are in use."
+            : "Save unconfirmed. Reopen live view to check.";
+          return;
+        }
+        ptzAddOption({name, token: result.token});
+        ptzPresetSelect.value = result.token;
+        ptzName.value = "";
+        ptzFeedback.textContent = "Position saved.";
+        ptzUpdateControls();
+      } catch {
+        if (session === liveSession) ptzFeedback.textContent = "Save unconfirmed. Reopen live view to check.";
+      } finally {
+        if (session === liveSession) ptzSubmit.disabled = ptzName.disabled = false;
+      }
+    }
+
+    ptzSave.addEventListener("submit", ptzSavePosition);
 
     for (const button of ptzConsole.querySelectorAll(".ptz-pad button[data-pan]")) {
       const pan = Number(button.dataset.pan);

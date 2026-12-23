@@ -3518,6 +3518,47 @@ class PtzApiTests(unittest.TestCase):
         self.assertEqual(body["presets"], [{"token": "slot"}])
         self.assertNotIn("continuous_zoom", body)
 
+    def test_save_requires_header_and_valid_name_before_camera_access(self):
+        with patch.object(app_module, "_resolve_ptz_target") as resolve:
+            with self.assertRaises(app_module.HTTPException):
+                app_module.ptz_save_preset("camera-1", app_module.CameraPresetRequest(name="Desk"), None)
+            for invalid in ("   ", "x" * 65, "a\x00b"):
+                with self.assertRaises(ValueError):
+                    app_module.CameraPresetRequest(name=invalid)
+            resolve.assert_not_called()
+
+    def test_save_checks_the_latest_capacity_and_names_before_creating(self):
+        for limit, name, status in [(0, "Desk", 409), (1, "Desk", 409), (2, "door", 409), (2, " Desk ", 201)]:
+            with (
+                self.subTest(limit=limit, name=name),
+                patch.object(app_module, "_resolve_ptz_target", return_value=("camera", "main", None, None)),
+                patch.object(app_module, "ptz_capabilities", return_value={"max_presets": limit}),
+                patch.object(app_module, "get_presets", return_value=[{"token": "1", "name": "Door"}]),
+                patch.object(app_module, "create_preset", return_value="2") as create,
+            ):
+                response = app_module.ptz_save_preset(
+                    "camera-1", app_module.CameraPresetRequest(name=name), "ptz-save-preset"
+                )
+                self.assertEqual(response.status_code, status)
+                if status == 201:
+                    self.assertEqual(self.payload(response)["token"], "2")
+                    create.assert_called_once_with("camera", "main", "Desk", username=None, password=None)
+                else:
+                    create.assert_not_called()
+
+    def test_save_never_writes_when_preset_list_is_unreadable(self):
+        with (
+            patch.object(app_module, "_resolve_ptz_target", return_value=("camera", "main", None, None)),
+            patch.object(app_module, "ptz_capabilities", return_value={"max_presets": 8}),
+            patch.object(app_module, "get_presets", side_effect=OnvifInspectionError("onvif_error", "Unavailable")),
+            patch.object(app_module, "create_preset") as create,
+        ):
+            response = app_module.ptz_save_preset(
+                "camera-1", app_module.CameraPresetRequest(name="Desk"), "ptz-save-preset"
+            )
+            self.assertEqual(response.status_code, 422)
+            create.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

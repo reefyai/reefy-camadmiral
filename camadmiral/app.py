@@ -20,7 +20,7 @@ from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import ConnectionClosed
 
@@ -68,6 +68,7 @@ from .media import (
 from .onvif_client import (
     OnvifInspectionError,
     continuous_move,
+    create_preset,
     device_service_url,
     discover_ptz_service,
     get_presets,
@@ -200,6 +201,17 @@ class CameraUpdateRequest(BaseModel):
 
 class CameraEnabledRequest(BaseModel):
     enabled: bool
+
+
+class CameraPresetRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if not value.strip() or re.search(r"[\x00-\x1f\ud800-\udfff\ufffe\uffff]", value):
+            raise ValueError("Enter a valid preset name")
+        return value.strip()
 
 
 class CameraPtzMoveRequest(BaseModel):
@@ -2521,6 +2533,32 @@ def ptz_presets(camera_uuid: str) -> JSONResponse:
     except OnvifInspectionError as exc:
         return _secured_json({"status": exc.code, "message": exc.message, "ptz_available": True, "presets": [], **capabilities})
     return _secured_json({"status": "ok", "ptz_available": True, "presets": presets, **capabilities})
+
+
+@app.post("/internal/cameras/{camera_uuid}/ptz/presets", include_in_schema=False)
+def ptz_save_preset(
+    camera_uuid: str,
+    request: CameraPresetRequest,
+    x_camadmiral_action: str | None = Header(default=None),
+) -> JSONResponse:
+    if x_camadmiral_action != "ptz-save-preset":
+        raise HTTPException(status_code=400, detail="Missing PTZ action header")
+    try:
+        url, profile, username, password = _resolve_ptz_target(camera_uuid)
+        limit = ptz_capabilities(url, username=username, password=password).get("max_presets")
+        if not limit:
+            return _secured_json({"status": "presets_unavailable"}, status_code=409)
+        presets = get_presets(url, profile, username=username, password=password)
+        if len(presets) >= limit:
+            return _secured_json({"status": "presets_full"}, status_code=409)
+        if any(item["name"].strip().casefold() == request.name.casefold() for item in presets):
+            return _secured_json({"status": "duplicate_name"}, status_code=409)
+        token = create_preset(url, profile, request.name, username=username, password=password)
+    except _PtzUnavailable as exc:
+        return _secured_json({"status": exc.status, "message": exc.message}, status_code=exc.status_code)
+    except OnvifInspectionError as exc:
+        return _secured_json({"status": exc.code, "message": exc.message}, status_code=422)
+    return _secured_json({"status": "saved", "token": token}, status_code=201)
 
 
 @app.post("/internal/cameras/{camera_uuid}/ptz/presets/{preset_token}/goto", include_in_schema=False)

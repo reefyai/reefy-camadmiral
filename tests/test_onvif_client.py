@@ -612,6 +612,24 @@ class OnvifPtzClientTests(unittest.TestCase):
         )
         self.assertEqual(len(onvif_client._presets(root)), 64)
 
+    def test_ptz_create_escapes_text_and_never_targets_an_existing_slot(self):
+        reply = onvif_client.ET.fromstring("<SetPresetResponse><PresetToken>new</PresetToken></SetPresetResponse>")
+        with patch.object(onvif_client, "_soap_post", return_value=reply) as post:
+            token = onvif_client.create_preset("camera", "a&b", "A < B")
+        self.assertEqual(token, "new")
+        self.assertEqual(post.call_args.args[1], onvif_client.PTZ_NAMESPACE + "/SetPreset")
+        body = post.call_args.args[2]
+        self.assertIn("<tptz:ProfileToken>a&amp;b</tptz:ProfileToken>", body)
+        self.assertIn("<tptz:PresetName>A &lt; B</tptz:PresetName>", body)
+        self.assertNotIn("PresetToken", body)
+
+    def test_ptz_create_does_not_retry_an_unconfirmed_save(self):
+        reply = onvif_client.ET.fromstring("<SetPresetResponse/>")
+        with patch.object(onvif_client, "_soap_post", return_value=reply) as post:
+            with self.assertRaises(onvif_client.OnvifInspectionError):
+                onvif_client.create_preset("camera", "main", "Window")
+        post.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

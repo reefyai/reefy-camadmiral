@@ -659,6 +659,28 @@ def stop(
     _soap_post(ptz_url, f"{PTZ_NAMESPACE}/Stop", body, timeout, username, password)
 
 
+def create_preset(
+    ptz_url: str,
+    profile_token: str,
+    name: str,
+    timeout: float = 4.0,
+    username: str | None = None,
+    password: str | None = None,
+) -> str:
+    # Supplying a PresetToken would overwrite the referenced position.
+    body = (
+        "<tptz:SetPreset>"
+        f"<tptz:ProfileToken>{escape(profile_token)}</tptz:ProfileToken>"
+        f"<tptz:PresetName>{escape(name)}</tptz:PresetName>"
+        "</tptz:SetPreset>"
+    )
+    root = _soap_post(ptz_url, f"{PTZ_NAMESPACE}/SetPreset", body, timeout, username, password)
+    token = _first_text(root, "PresetToken")
+    if not token:
+        raise OnvifInspectionError("invalid_response", "Camera did not confirm the new preset")
+    return token
+
+
 def goto_preset(
     ptz_url: str,
     profile_token: str,
