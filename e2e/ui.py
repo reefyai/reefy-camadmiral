@@ -724,9 +724,14 @@ def assert_mobile_settings(page: Page) -> None:
         modal.get_by_role("button", name="Sync cameras").click()
     syncing = modal.get_by_role("button", name="Syncing...")
     expect(syncing).to_be_visible()
-    spinner_metrics = syncing.locator(".inline-spinner").evaluate(
+    # Progress updates replace the chooser inside the persistent modal.
+    # Resolve and measure the current spinner in the same browser turn.
+    spinner_metrics = modal.evaluate(
         """
-        spinner => {
+        dialog => {
+          const matches = dialog.querySelectorAll(".frigate-camera-chooser-actions button.syncing-action .inline-spinner");
+          if (matches.length !== 1) throw new Error("Expected exactly one sync spinner");
+          const spinner = matches[0];
           const bounds = spinner.getBoundingClientRect();
           const style = getComputedStyle(spinner);
           return {width: bounds.width, height: bounds.height, flex: style.flex};
