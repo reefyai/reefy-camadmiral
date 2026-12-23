@@ -3496,6 +3496,7 @@ class PtzApiTests(unittest.TestCase):
             patch.object(
                 app_module, "get_presets", side_effect=OnvifInspectionError("onvif_error", "Not supported")
             ),
+            patch.object(app_module, "ptz_capabilities", return_value={"max_presets": 0, "continuous_zoom": False}),
         ):
             response = app_module.ptz_presets("camera-1")
 
@@ -3503,6 +3504,19 @@ class PtzApiTests(unittest.TestCase):
         body = self.payload(response)
         self.assertTrue(body["ptz_available"])
         self.assertEqual(body["presets"], [])
+        self.assertFalse(body["continuous_zoom"])
+        self.assertEqual(body["max_presets"], 0)
+
+    def test_presets_survive_unavailable_node_metadata(self):
+        with (
+            patch.object(app_module, "_resolve_ptz_target", return_value=("camera", "main", None, None)),
+            patch.object(app_module, "get_presets", return_value=[{"token": "slot"}]),
+            patch.object(app_module, "ptz_capabilities", side_effect=OnvifInspectionError("onvif_error", "Unknown")),
+        ):
+            body = self.payload(app_module.ptz_presets("camera-1"))
+        self.assertTrue(body["ptz_available"])
+        self.assertEqual(body["presets"], [{"token": "slot"}])
+        self.assertNotIn("continuous_zoom", body)
 
 
 if __name__ == "__main__":

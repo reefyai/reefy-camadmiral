@@ -20,7 +20,6 @@ MEDIA_NAMESPACE = "http://www.onvif.org/ver10/media/wsdl"
 PTZ_NAMESPACE = "http://www.onvif.org/ver20/ptz/wsdl"
 SCHEMA_NAMESPACE = "http://www.onvif.org/ver10/schema"
 MAX_PROFILES = 16
-MAX_PRESETS = 32
 PTZ_SPEED_MIN = -1.0
 PTZ_SPEED_MAX = 1.0
 
@@ -297,8 +296,6 @@ def _presets(root: ET.Element) -> list[dict[str, Any]]:
         if not token:
             continue
         presets.append({"token": token, "name": _first_text(element, "Name") or token})
-        if len(presets) >= MAX_PRESETS:
-            break
     return presets
 
 
@@ -573,6 +570,32 @@ def get_ptz_configurations(
         password,
     )
     return _ptz_configurations(response)
+
+
+def ptz_capabilities(
+    ptz_url: str,
+    timeout: float = 4.0,
+    username: str | None = None,
+    password: str | None = None,
+) -> dict[str, int | bool]:
+    root = _soap_post(
+        ptz_url, f"{PTZ_NAMESPACE}/GetNodes", "<tptz:GetNodes/>", timeout, username, password
+    )
+    nodes = [element for element in root.iter() if _local_name(element.tag) == "PTZNode"]
+    # A multi-node device requires a profile-to-node mapping. Never guess.
+    if len(nodes) != 1:
+        return {}
+    node = nodes[0]
+    capabilities: dict[str, int | bool] = {}
+    limit = _first_text(node, "MaximumNumberOfPresets")
+    if limit and limit.isdecimal() and len(limit) <= 10:
+        capabilities["max_presets"] = int(limit)
+    for spaces in node:
+        if _local_name(spaces.tag) == "SupportedPTZSpaces":
+            capabilities["continuous_zoom"] = any(
+                _local_name(space.tag) == "ContinuousZoomVelocitySpace" for space in spaces
+            )
+    return capabilities
 
 
 def get_presets(

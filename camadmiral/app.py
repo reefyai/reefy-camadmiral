@@ -73,6 +73,7 @@ from .onvif_client import (
     get_presets,
     goto_preset,
     inspect_onvif_candidate,
+    ptz_capabilities,
     select_ptz_profile,
 )
 from .onvif_client import stop as ptz_stop
@@ -2512,10 +2513,14 @@ def ptz_presets(camera_uuid: str) -> JSONResponse:
     except OnvifInspectionError as exc:
         return _secured_json({"status": exc.code, "message": exc.message, "ptz_available": False}, status_code=422)
     try:
+        capabilities = ptz_capabilities(ptz_url, username=username, password=password)
+    except OnvifInspectionError:
+        capabilities = {}
+    try:
         presets = get_presets(ptz_url, profile_token, username=username, password=password)
     except OnvifInspectionError as exc:
-        return _secured_json({"status": exc.code, "message": exc.message, "ptz_available": True, "presets": []})
-    return _secured_json({"status": "ok", "ptz_available": True, "presets": presets})
+        return _secured_json({"status": exc.code, "message": exc.message, "ptz_available": True, "presets": [], **capabilities})
+    return _secured_json({"status": "ok", "ptz_available": True, "presets": presets, **capabilities})
 
 
 @app.post("/internal/cameras/{camera_uuid}/ptz/presets/{preset_token}/goto", include_in_schema=False)
