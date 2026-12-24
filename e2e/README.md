@@ -773,3 +773,18 @@ resolution, and the identity test still requires complete new recordings and rea
 old/new playback. When bounded automatic recovery asks for manual action, these
 fixtures model an explicit operator restart, assert no background restart preceded
 it, and retain the original automatic readiness budgets and data assertions.
+
+### ONVIF PTZ browser regression
+
+Run `python3 e2e/run.py` with the standard lab prerequisites. After baseline
+adoption, WebKit drives the live controls against the real app and the
+main ONVIF camera. The fixture exposes state and outage controls on a
+random loopback port. A loopback forwarder supplies the synthetic lab login
+on WebKit live WebSocket upgrades. No app responses are intercepted in this scenario.
+
+The test compares movement, renewal, Stop, zoom, preset creation, duplicate
+rejection and recall with camera state. It drops ONVIF while RTSP continues,
+checks camera-side motion expiry and a failed discovery retry, then requires
+automatic recovery and a new successful movement. The gate log records
+`ONVIF PTZ browser E2E passed` with the synthetic camera event trace.
+Position is simulated numerically. The video pixels do not move.

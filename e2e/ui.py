@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import base64
+import contextlib
 import json
 import os
 import re
+import select
+import socket
+import socketserver
 import sys
+import threading
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import Page, expect, sync_playwright
@@ -89,6 +96,185 @@ def assert_identity_history_details(page: Page, expected_periods: int) -> None:
     )
     if overflow:
         raise UiScenarioFailure("Camera identity history overflows the mobile details modal")
+
+
+@contextlib.contextmanager
+def live_lab_origin():
+    """WebKit omits HTTP Basic credentials on the live WebSocket upgrade.
+
+    Forward to the loopback lab only. Supply the synthetic lab login on
+    same-origin upgrades and leave all browser HTTP requests unchanged.
+    """
+    target = urllib.parse.urlsplit(BASE_URL)
+    if target.hostname != "127.0.0.1" or not target.port:
+        raise UiScenarioFailure("Expected a loopback lab port")
+    login = base64.b64encode(f"admin:{ADMIN_PASSWORD}".encode())
+
+    class LiveConnection(socketserver.BaseRequestHandler):
+        def handle(self):
+            client = self.request
+            client.settimeout(15)
+            data = b""
+            try:
+                while b"\r\n\r\n" not in data:
+                    chunk = client.recv(8192)
+                    if not chunk or len(data) > 65536:
+                        return
+                    data += chunk
+                headers, rest = data.split(b"\r\n\r\n", 1)
+                lines = headers.lower().split(b"\r\n")
+                if (b"upgrade: websocket" in lines and b"origin: " + origin.encode() in lines
+                        and lines[0].startswith(b"get /internal/cameras/")
+                        and not any(line.startswith(b"authorization:") for line in lines)):
+                    headers += b"\r\nAuthorization: Basic " + login
+                with socket.create_connection((target.hostname, target.port), timeout=15) as app:
+                    app.sendall(headers + b"\r\n\r\n" + rest)
+                    while True:
+                        readable, _, _ = select.select([client, app], [], [], 30)
+                        if not readable:
+                            return
+                        for source in readable:
+                            chunk = source.recv(65536)
+                            if not chunk:
+                                return
+                            (app if source is client else client).sendall(chunk)
+            except (ConnectionError, TimeoutError):
+                return
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), LiveConnection) as server:
+        server.daemon_threads = True
+        origin = f"http://127.0.0.1:{server.server_address[1]}"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield origin
+        finally:
+            server.shutdown()
+
+
+def assert_onvif_ptz(page: Page, origin: str) -> None:
+    """Drive the real UI and observe the camera independently of CamAdmiral."""
+    fixture = os.environ["CAMADMIRAL_E2E_PTZ"] + "/fixture/"
+
+    def state():
+        with urllib.request.urlopen(fixture + "state", timeout=3) as response:
+            return json.load(response)
+
+    def online(value):
+        with urllib.request.urlopen(fixture + ("online" if value else "offline"), data=b"", timeout=3):
+            pass
+
+    def wait_for(label, ready):
+        deadline = time.monotonic() + 10
+        while True:
+            snapshot = state()
+            if ready(snapshot):
+                return snapshot
+            if time.monotonic() >= deadline:
+                raise UiScenarioFailure(f"Camera did not report {label}: {snapshot}")
+            page.wait_for_timeout(50)
+
+    page.goto(origin, wait_until="domcontentloaded")
+    row = page.locator("#camera-rows tr.camera-row").filter(has_text="Synthetic ONVIF camera")
+    preview = row.locator(".preview-cell")
+    panel = page.locator("#ptz-console")
+    select = panel.locator("#ptz-preset-select")
+    feedback = panel.locator("#ptz-feedback")
+
+    def button(name):
+        return panel.get_by_role("button", name=name, exact=True)
+
+    def hold(name, velocity, renew=False):
+        start = state()
+        button(name).hover()
+        page.mouse.down()
+        try:
+            wait_for(name, lambda s: s["velocity"] == velocity and
+                     s["events"].count("ContinuousMove") >= start["events"].count("ContinuousMove") + (2 if renew else 1))
+        finally:
+            page.mouse.up()
+        end = wait_for("release Stop", lambda s: not any(s["velocity"]) and
+                       s["events"].count("Stop") > start["events"].count("Stop"))
+        for before, after, speed in zip(start["position"], end["position"], velocity):
+            if (speed and (after - before) * speed <= 0) or (not speed and after != before):
+                raise UiScenarioFailure(f"Unexpected position after {name}: {end}")
+        return end
+
+    frames = []
+    def record_live(socket):
+        if socket.url.endswith("/live"):
+            socket.on("framereceived", lambda data: frames.append(len(data)) if isinstance(data, bytes) else None)
+
+    page.on("websocket", record_live)
+    preview.click(timeout=30000)
+    expect(panel).to_be_visible(timeout=15000)
+    expect(button("Zoom in")).to_be_visible()
+    expect(button("Save")).to_be_enabled()
+    expect(select).to_be_hidden()
+    wait_for("live binary frames", lambda _: len(frames) >= 2)
+    hold("Up-right", [0.5, 0.5, 0], renew=True)
+    saved = hold("Zoom in", [0, 0, 0.5])
+    button("Stop").click()
+    wait_for("explicit Stop", lambda s: s["events"].count("Stop") > saved["events"].count("Stop"))
+    name = "Gate & path"
+    field = panel.get_by_role("textbox", name="New preset name")
+    field.fill(name)
+    button("Save").click()
+    expect(feedback).to_have_text("Position saved.")
+    expect(select).to_have_value("slot-1")
+    expected = {"slot-1": {"name": name, "position": saved["position"]}}
+    if state()["presets"] != expected:
+        raise UiScenarioFailure("Camera did not store the displayed position")
+    field.fill(name)
+    button("Save").click()
+    expect(feedback).to_have_text("Choose another name.")
+    hold("Left", [-0.5, 0, 0])
+    hold("Zoom out", [0, 0, -0.5])
+    page.locator("#live-close").click()
+    preview.click()
+    expect(select.locator("option")).to_have_text([name])
+    button("Go").click()
+    restored = wait_for("preset recall", lambda s: "GotoPreset" in s["events"] and s["position"] == saved["position"])
+    if "Timeout" in restored["events"]:
+        raise UiScenarioFailure("Movement timed out before Stop")
+
+    # Lose the ONVIF connection during a hold. RTSP stays up. The camera
+    # must stop on its own and the browser must recover without replaying.
+    button("Up").hover()
+    page.mouse.down()
+    try:
+        moving = wait_for("tilt", lambda s: s["velocity"] == [0, 0.5, 0])
+        frame_count = len(frames)
+        online(False)
+        expect(feedback).to_contain_text("Reconnecting", timeout=10000)
+        expect(panel).to_be_visible()
+        for action in ("Up", "Zoom in", "Save", "Go"):
+            expect(button(action)).to_be_disabled()
+        expect(button("Stop")).to_be_enabled()
+        wait_for("camera timeout", lambda s: "Timeout" in s["events"] and not any(s["velocity"]))
+        # Observe at least one failed discovery GET during the outage.
+        with page.expect_response(lambda r: r.url.endswith("/ptz/presets") and
+                                  r.request.method == "GET" and r.status == 503, timeout=15000):
+            pass
+        if len(frames) <= frame_count:
+            raise UiScenarioFailure("Live video stalled during the ONVIF outage")
+    finally:
+        page.mouse.up()
+        online(True)
+    expect(button("Up")).to_be_enabled(timeout=20000)
+    expect(button("Zoom in")).to_be_enabled()
+    expect(button("Save")).to_be_enabled()
+    expect(button("Go")).to_be_enabled()
+    expect(select).to_have_value("slot-1")
+    recovered = state()
+    if (recovered["presets"] != expected or recovered["events"].count("SetPreset") != 1
+            or recovered["events"].count("GotoPreset") != 1 or any(recovered["velocity"])
+            or recovered["events"].count("ContinuousMove") != moving["events"].count("ContinuousMove")
+            or recovered["events"].count("GetPresets") <= moving["events"].count("GetPresets")):
+        raise UiScenarioFailure(f"Unexpected replay or missing discovery: {recovered}")
+    hold("Down", [0, -0.5, 0])
+    page.locator("#live-close").click()
+    page.remove_listener("websocket", record_live)
+    print("ONVIF PTZ browser E2E passed", len(frames), "frames", json.dumps(state(), sort_keys=True), flush=True)
 
 
 def assert_mobile_camera_actions(page: Page) -> None:
@@ -913,6 +1099,8 @@ def main() -> int:
                 assert_local_frigate_discovery(page)
                 print("CamAdmiral local Frigate discovery browser E2E passed")
                 return 0
+            with live_lab_origin() as origin:
+                assert_onvif_ptz(page, origin)
             assert_mobile_camera_actions(page)
             assert_downstream_password_masking(page)
             assert_camera_unadopt_block_and_restore(page)

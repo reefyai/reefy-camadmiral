@@ -465,6 +465,9 @@ def ui_scenario(name: str | None = None) -> None:
             "CAMADMIRAL_E2E_ADMIN_PASSWORD": "synthetic-e2e-admin-password",
         }
     )
+    if name is None:
+        camera = run("port", "camera-onvif", "8080", capture=True).splitlines()[0]
+        environment["CAMADMIRAL_E2E_PTZ"] = "http://" + camera.replace("0.0.0.0:", "127.0.0.1:")
     command = [sys.executable, str(ROOT / "e2e" / "ui.py")]
     if name is not None:
         command.append(name)
