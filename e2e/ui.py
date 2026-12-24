@@ -241,6 +241,50 @@ def assert_mobile_camera_actions(page: Page) -> None:
     expect(page.locator("#live-title")).to_contain_text("Live view")
     page.locator("#live-close").click()
 
+    # Reopen a known camera during a discovery outage. Recovery must be
+    # automatic and must never issue a movement or a preset write.
+    ptz_calls = []
+    def ptz_fixture(route):
+        request = route.request
+        operation = request.url.rsplit("/", 1)[-1]
+        if request.method != "GET":
+            if operation != "stop":
+                ptz_calls.append("write")
+            route.fulfill(json={"status": "stopped"})
+            return
+        ptz_calls.append("list")
+        if len(ptz_calls) == 2:
+            route.fulfill(status=409, json={"status": "offline", "ptz_available": False})
+            return
+        route.fulfill(json={
+            "status": "ok", "ptz_available": True, "continuous_zoom": False, "max_presets": 8,
+            "presets": [{"name": "Entry", "token": "1"}],
+        })
+
+    pattern = "**/internal/cameras/*/ptz/**"
+    page.route(pattern, ptz_fixture)
+    try:
+        preview = page.locator("#camera-rows .preview-cell").first
+        panel = page.locator("#ptz-console")
+        up = panel.get_by_role("button", name="Up", exact=True)
+        preview.click()
+        expect(up).to_be_enabled()
+        expect(panel.locator("#ptz-preset-select")).to_have_value("1")
+        page.locator("#live-close").click()
+        preview.click()
+        expect(panel).to_be_visible()
+        expect(panel.locator("#ptz-feedback")).to_contain_text("Reconnecting")
+        expect(up).to_be_disabled()
+        expect(panel.locator(".ptz-zoom")).to_be_hidden()
+        expect(up).to_be_enabled(timeout=10000)
+        expect(panel.locator("#ptz-preset-select")).to_have_value("1")
+        expect(panel.locator(".ptz-zoom")).to_be_hidden()
+        if "write" in ptz_calls or ptz_calls.count("list") < 3:
+            raise UiScenarioFailure("Unexpected PTZ requests during offline recovery")
+        page.locator("#live-close").click()
+    finally:
+        page.unroute(pattern, ptz_fixture)
+
     failures: list[str] = page.locator("#camera-rows tr.camera-row").evaluate_all(
         """
         cards => {

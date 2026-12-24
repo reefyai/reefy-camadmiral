@@ -3435,6 +3435,42 @@ class PtzApiTests(unittest.TestCase):
             password="secret",
         )
 
+    def test_ptz_rechecks_offline_inventory_only_for_recent_matching_stream_and_neighbor(self):
+        mac = "02:00:00:00:00:21"
+        candidate = self._candidate(status="offline", mac=mac)
+        repository = self._repository()
+        stream = repository.adoption_for_candidate.return_value["streams"][0]
+        stream.update(uri="rtsp://192.168.10.20/main", enabled=True, probe_status="ready",
+                      last_ready_at=datetime.now(timezone.utc).isoformat())
+        with (
+            patch.object(app_module, "_repository", return_value=repository),
+            patch.object(app_module, "_find_candidate", return_value=candidate),
+            patch("camadmiral.discovery.ARP_TABLE") as arp,
+            patch.object(app_module, "discover_ptz_service", return_value="ptz") as discover,
+            patch.object(app_module, "select_ptz_profile", return_value="main"),
+            patch.object(app_module, "ptz_capabilities", return_value={"continuous_zoom": False}),
+            patch.object(app_module, "get_presets", return_value=[{"token": "1", "name": "Desk"}]),
+        ):
+            arp.read_text.return_value = f"header\n192.168.10.20 0x1 0x2 {mac} * eth0"
+            result = self.payload(app_module.ptz_presets("camera-1"))
+            self.assertTrue(result["ptz_available"])
+            self.assertEqual(result["presets"][0]["name"], "Desk")
+            self.assertFalse(result["continuous_zoom"])
+            self.assertEqual(candidate["status"], "offline")
+            discover.assert_called_once()
+            discover.reset_mock()
+            repository.credentials_for_candidate.reset_mock()
+            for fields, changes in [
+                ({"identity_conflict": True}, {}), ({"mac": None}, {}),
+                ({"mac": "02:00:00:00:00:22"}, {}), ({}, {"uri": "rtsp://192.168.10.21/main"}),
+                ({}, {"probe_status": "timeout"}), ({}, {"enabled": False}),
+                ({}, {"last_ready_at": "2000-01-01T00:00:00Z"}), ({}, {"last_ready_at": "bad"}),
+            ]:
+                with self.subTest(fields=fields, changes=changes), patch.dict(candidate, fields), patch.dict(stream, changes):
+                    self.assertEqual(app_module.ptz_presets("camera-1").status_code, 409)
+            repository.credentials_for_candidate.assert_not_called()
+            discover.assert_not_called()
+
     def test_move_rejects_an_offline_camera_without_touching_onvif(self) -> None:
         repository = self._repository()
         with (

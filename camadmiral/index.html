@@ -595,6 +595,7 @@
       border: 1px solid rgba(226, 232, 240, .3); border-radius: 6px; background: rgba(15, 30, 45, .85);
       color: #e2e8f0; cursor: pointer; font-size: 15px; line-height: 1; padding: 0; user-select: none; touch-action: none;
     }
+    .ptz-console button:disabled { opacity: .55; cursor: default; }
     .ptz-pad button:hover, .ptz-zoom button:hover { background: rgba(45, 212, 191, .25); }
     .ptz-pad button.ptz-stop { background: rgba(220, 38, 38, .35); }
     .ptz-pad button.ptz-stop:hover { background: rgba(220, 38, 38, .55); }
@@ -3361,6 +3362,8 @@
 
     let ptzCameraUuid = null;
     let ptzHeld = false;
+    let ptzView = null;
+    let ptzPendingMoves = 0;
     let ptzRenewTimer = null;
     let ptzLastVector = {pan: 0, tilt: 0, zoom: 0};
     // Requests are chained (never fired concurrently) so a Stop issued right
@@ -3371,7 +3374,12 @@
     const PTZ_RENEW_INTERVAL_MS = 1200; // well inside the server's PTZ_MOVE_TIMEOUT_SECONDS camera-side timeout
 
     function ptzHide() {
-      ptzStop(); // defensive: make sure whichever camera was open gets a real Stop
+      if (ptzView) {
+        window.clearTimeout(ptzView.timer);
+        ptzView.controller?.abort();
+        ptzView = null;
+      }
+      ptzStop(); // Stop is always available, including during recovery.
       ptzCameraUuid = null;
       ptzConsole.hidden = true;
       ptzPresetSelect.innerHTML = "";
@@ -3390,17 +3398,38 @@
     function ptzEnqueue(path, actionHeader, body) {
       if (!ptzCameraUuid) return ptzRequestChain;
       const cameraUuid = ptzCameraUuid;
-      ptzRequestChain = ptzRequestChain.then(() => ptzRequest(cameraUuid, path, actionHeader, body).catch(() => {}));
+      const view = ptzView;
+      ptzRequestChain = ptzRequestChain.then(async () => {
+        const stop = path === "ptz/stop";
+        if (!stop && view && (view !== ptzView || !view.ready)) return;
+        let response;
+        try {
+          response = await ptzRequest(cameraUuid, path, actionHeader, body);
+        } catch {
+          // A lost response is ambiguous. Only repeat discovery, never the command.
+        }
+        if (view && view === ptzView && view.ready && !response?.ok) {
+          const error = response ? await response.clone().json().catch(() => null) : null;
+          if (!response || response.status >= 500 || error?.status === "offline" ||
+              error?.status === "unreachable" || (!error && response.status === 409)) {
+            ptzReconnect(view);
+          }
+        }
+        return response;
+      });
       return ptzRequestChain;
     }
 
-    function ptzSendMove() {
+    function ptzSendMove(renew = false) {
+      if ((renew && ptzPendingMoves) || (ptzView && !ptzView.ready)) return;
       const {pan, tilt, zoom} = ptzLastVector;
-      ptzEnqueue("ptz/move", "ptz-move", {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5});
+      ptzPendingMoves++;
+      ptzEnqueue("ptz/move", "ptz-move", {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5})
+        .finally(() => { ptzPendingMoves--; });
     }
 
     function ptzMove(pan, tilt, zoom = 0) {
-      if (!ptzCameraUuid) return;
+      if (!ptzCameraUuid || (ptzView && !ptzView.ready)) return;
       ptzLastVector = {pan, tilt, zoom};
       ptzHeld = true;
       ptzSendMove();
@@ -3409,7 +3438,7 @@
       // resend it periodically while the button stays held to keep the motion
       // continuous; this also means a lost renew just lets the camera stop on
       // its own a couple of seconds later, instead of moving forever.
-      ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(); }, PTZ_RENEW_INTERVAL_MS);
+      ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(true); }, PTZ_RENEW_INTERVAL_MS);
     }
 
     function ptzStop() {
@@ -3440,26 +3469,90 @@
     }
 
     let ptzLimit = 0;
+    function ptzSetReady(view, ready) {
+      view.ready = ready;
+      for (const button of ptzConsole.querySelectorAll("[data-pan], [data-zoom]")) {
+        button.disabled = !ready;
+      }
+      ptzName.disabled = ptzSubmit.disabled = !ready;
+      ptzPresetSelect.disabled = ptzPresetGo.disabled = !ready || !ptzPresetSelect.options.length;
+    }
+
+    function ptzReconnect(view) {
+      if (view !== ptzView || view.timer) return;
+      ptzSetReady(view, false);
+      if (ptzHeld) ptzStop();
+      ptzFeedback.textContent = "Reconnecting to camera…";
+      view.timer = window.setTimeout(() => {
+        view.timer = null;
+        return ptzDiscover(view);
+      }, view.delay);
+      view.delay = Math.min(30000, view.delay * 2);
+    }
+
     async function ptzCheckAndShow(cameraUuid) {
-      const session = liveSession;
       ptzCameraUuid = cameraUuid;
+      const view = {cameraUuid, key: "camadmiral.ptz." + cameraUuid, delay: 2000};
+      ptzView = view;
       ptzPresetSelect.innerHTML = "";
-      ptzConsole.hidden = true;
-      ptzFeedback.textContent = "";
       ptzName.value = "";
-      ptzSubmit.disabled = ptzName.disabled = false;
+      ptzLimit = 0;
+      ptzUpdateControls();
+      ptzSetReady(view, false);
+      // Only remember which controls to draw. Never persist names, tokens or commands.
+      let hint;
+      try { hint = localStorage.getItem(view.key); } catch {}
+      ptzConsole.hidden = hint !== "pan" && hint !== "zoom";
+      ptzConsole.querySelector(".ptz-zoom").hidden = hint !== "zoom";
+      ptzFeedback.textContent = "Connecting to camera…";
+      await ptzDiscover(view);
+    }
+
+    async function ptzDiscover(view) {
+      if (view !== ptzView) return;
+      const {cameraUuid} = view;
+      const controller = new AbortController();
+      view.controller = controller;
+      const timeout = setTimeout(() => controller.abort(), 20000);
       try {
-        const response = await fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/ptz/presets`);
+        const response = await fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/ptz/presets`,
+          {signal: controller.signal});
         const result = await response.json().catch(() => null);
-        if (session !== liveSession) return;
-        if (ptzCameraUuid !== cameraUuid || !result || !result.ptz_available) return;
-        ptzConsole.querySelector(".ptz-zoom").hidden = result.continuous_zoom === false;
+        if (view !== ptzView || ptzCameraUuid !== cameraUuid) return;
+        if (!result?.ptz_available) {
+          if (response.status >= 500 || result?.status === "offline" || result?.status === "unreachable" ||
+              (!ptzConsole.hidden && result?.status === "onvif_error")) {
+            ptzReconnect(view);
+          } else {
+            ptzFeedback.textContent = "Camera controls unavailable.";
+          }
+          return;
+        }
+        const zoom = result.continuous_zoom ?? (ptzConsole.hidden || !ptzConsole.querySelector(".ptz-zoom").hidden);
+        if (result.status === "unreachable" && !ptzConsole.hidden) {
+          ptzReconnect(view);
+          return;
+        }
+        ptzConsole.querySelector(".ptz-zoom").hidden = !zoom;
+        try { localStorage.setItem(view.key, zoom ? "zoom" : "pan"); } catch {}
+        const selected = ptzPresetSelect.value;
+        ptzPresetSelect.innerHTML = "";
         for (const preset of result.presets || []) ptzAddOption(preset);
+        if (Array.from(ptzPresetSelect.options).some(option => option.value === selected)) {
+          ptzPresetSelect.value = selected;
+        }
         ptzLimit = result.status === "ok" ? result.max_presets || 0 : 0;
+        view.delay = 2000;
+        ptzFeedback.textContent = "";
         ptzUpdateControls();
+        ptzSetReady(view, true);
         ptzConsole.hidden = false;
-      } catch (error) {
-        if (session === liveSession) ptzConsole.hidden = true;
+        if (result.status === "unreachable") ptzReconnect(view);
+      } catch {
+        ptzReconnect(view);
+      } finally {
+        clearTimeout(timeout);
+        view.controller = null;
       }
     }
 
@@ -3479,6 +3572,7 @@
         const response = await ptzEnqueue("ptz/presets", "ptz-save-preset", {name});
         const result = await response.json();
         if (session !== liveSession) return;
+        if (!ptzView?.ready) return;
         if (!response.ok || !result.token) {
           ptzFeedback.textContent = result.status === "duplicate_name" ? "Choose another name."
             : result.status === "presets_full" ? "All preset slots are in use."
@@ -3491,9 +3585,9 @@
         ptzFeedback.textContent = "Position saved.";
         ptzUpdateControls();
       } catch {
-        if (session === liveSession) ptzFeedback.textContent = "Save unconfirmed. Reopen live view to check.";
+        if (session === liveSession && ptzView?.ready) ptzFeedback.textContent = "Save unconfirmed. Reopen live view to check.";
       } finally {
-        if (session === liveSession) ptzSubmit.disabled = ptzName.disabled = false;
+        if (session === liveSession && ptzView?.ready) ptzSubmit.disabled = ptzName.disabled = false;
       }
     }
 
@@ -3619,6 +3713,7 @@
 
     function scheduleLiveReconnect(cameraUuid, session) {
       if (session !== liveSession || liveModal.hidden) return;
+      if (ptzView?.ready && ptzCameraUuid === cameraUuid) ptzReconnect(ptzView);
       setLiveStatus("Reconnecting...", true);
       liveReconnectTimer = window.setTimeout(() => startLiveTransport(cameraUuid, session), 1500);
     }

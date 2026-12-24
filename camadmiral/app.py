@@ -35,6 +35,7 @@ from .discovery import (
     custom_scan_subnet,
     normalize_private_scan_subnet,
     private_lan_interfaces,
+    read_arp_table,
     routed_scan_interface,
 )
 from .frigate import (
@@ -2433,6 +2434,26 @@ a move even if our Stop call is lost. The UI renews the move well inside
 this window while a direction button is held, so motion stays continuous."""
 
 
+def _ptz_stream_confirms_address(candidate: dict, streams: list[dict]) -> bool:
+    """Allow ONVIF revalidation during a discovery outage, never on a cached IP alone."""
+    address = str(candidate.get("ip") or "")
+    _, mac = physical_identity(candidate)
+    if not address or not mac or read_arp_table().get(address) != mac:
+        return False
+    now = datetime.now(timezone.utc)
+    for stream in streams:
+        if not stream.get("enabled") or stream.get("probe_status") != "ready":
+            continue
+        try:
+            host = urllib.parse.urlsplit(str(stream.get("uri") or "")).hostname
+            ready = datetime.fromisoformat(str(stream.get("last_ready_at")))
+        except ValueError:
+            continue
+        if host == address and ready.tzinfo and 0 <= (now - ready).total_seconds() <= 120:
+            return True
+    return False
+
+
 def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | None]:
     """Resolve an adopted camera to (ptz_service_url, profile_token, username, password).
 
@@ -2449,7 +2470,10 @@ def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | N
         raise _PtzUnavailable(422, "no_profiles", "Camera has no ONVIF stream profile on file")
     stored_profile_token = str(adoption["streams"][0]["profile_token"])
     candidate = _find_candidate(str(camera["candidate_uuid"]))
-    if candidate is None or candidate.get("status") != "online":
+    if not candidate or candidate.get("identity_conflict") or not (
+        candidate.get("status") == "online"
+        or (candidate.get("status") == "offline" and _ptz_stream_confirms_address(candidate, adoption["streams"]))
+    ):
         raise _PtzUnavailable(409, "offline", "Camera is offline")
     credentials = repository.credentials_for_candidate(str(camera["candidate_uuid"]))
     username, password = credentials if credentials else (None, None)
