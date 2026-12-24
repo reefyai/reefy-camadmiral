@@ -677,7 +677,7 @@ ptzCameraUuid = 'camera-1';
 const assert = require("node:assert/strict");
 let liveSession = 1;
 const zoom = {};
-const ptzConsole = {querySelector: () => zoom};
+const ptzConsole = {querySelector: () => zoom, querySelectorAll: () => []};
 const ptzSave = {}, ptzName = {}, ptzSubmit = {}, ptzFeedback = {}, ptzPresetGo = {};
 const document = {createElement: () => ({})};
 const ptzPresetSelect = {
@@ -689,11 +689,11 @@ const posts = [];
 let limit = 1;
 let reply = {token: "new"};
 const fetch = async (url, options) => {
-  if (!options) return {json: async () => ({
+  if (!options?.method) return {json: async () => ({
     status: "ok", ptz_available: true, continuous_zoom: false, max_presets: limit, presets: []
   })};
   posts.push(options);
-  return {ok: !!reply.token, json: async () => reply};
+  return new Response(JSON.stringify(reply), {status: reply.token ? 200 : 409});
 };
 const submit = () => ptzSavePosition({preventDefault() {}});
 HELPER
@@ -731,13 +731,86 @@ CONTROLS
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """.replace("CONTROLS", self.html[start:stop]))
 
+    def test_offline_retry_preserves_controls_and_never_replays_actions(self):
+        start = self.html.index("    function ptzAddOption")
+        stop = self.html.index("    ptzSave.addEventListener", start)
+        self._run("""
+const assert = require("node:assert/strict");
+let liveSession = 1;
+const zoom = {}, move = {}, ptzSubmit = {}, ptzSave = {}, ptzName = {}, ptzFeedback = {}, ptzPresetGo = {};
+const ptzConsole = {querySelector: () => zoom, querySelectorAll: () => [move]};
+const ptzPresetSelect = {options: [], parentElement: {}, set innerHTML(v) {this.options=[];},
+                         appendChild(option) {this.options.push(option)}};
+const document = {createElement: () => ({})};
+const hints = new Map();
+const localStorage = {getItem:k=>hints.get(k),setItem:(k,v)=>hints.set(k,v)};
+let timer, delay;
+const window = {setTimeout(fn,ms) {assert(!timer); timer=fn; delay=ms; return 1;},
+  clearTimeout() {timer=null;}, clearInterval() {}, setInterval() {return 2;}};
+const tick = async () => {const callback=timer; timer=null; await callback();};
+const good = {status:"ok", ptz_available:true, continuous_zoom:false, max_presets:8,
+              presets:[{token:"1",name:"Desk"}]};
+let result = good;
+const posts = [];
+const fetch = async (url,options) => {
+  if (options?.method) posts.push(options.headers["X-CamAdmiral-Action"]);
+  if (!result) throw new Error("disconnected");
+  const payload = result;
+  return {ok:payload===good, status:payload===good?200:409, clone() {return this;}, json:async()=>payload};
+};
+HELPER
+CONTROLS
+(async () => {
+  await ptzCheckAndShow("one");
+  assert.equal(ptzConsole.hidden,false);
+  result={status:"offline",ptz_available:false};
+  liveSession++;
+  await ptzCheckAndShow("one");
+  assert.equal(ptzConsole.hidden,false);
+  assert.equal(move.disabled,true);
+  assert.equal(zoom.hidden,true);
+  assert.match(ptzFeedback.textContent,/reconnect/i);
+  const first=delay;
+  result=null;
+  await tick();
+  assert(delay>first);
+  for(let i=0;i<6;i++) await tick();
+  assert(delay<=30000);
+  result=good;
+  await tick();
+  assert.equal(move.disabled,false);
+  assert.equal(ptzPresetSelect.options.length,1);
+  assert.equal(zoom.hidden,true);
+  assert.deepEqual(posts,[]);
+  result=null;
+  ptzMove(1,0);
+  await ptzRequestChain;
+  assert.equal(move.disabled,true);
+  assert.equal(ptzHeld,false);
+  result=good;
+  await tick();
+  assert.equal(posts.filter(x=>x==="ptz-move").length,1);
+  result={status:"offline",ptz_available:false};
+  await ptzCheckAndShow("one");
+  assert(timer);
+  ptzHide();
+  assert(!timer);
+  liveSession++;
+  result={status:"ptz_unavailable",ptz_available:false};
+  await ptzCheckAndShow("two");
+  assert.equal(ptzConsole.hidden,true);
+  assert(!timer);
+})().catch(error => {console.error(error); process.exitCode=1;});
+""".replace("CONTROLS", self.html[start:stop]))
+
     def test_move_includes_camera_side_timeout_and_renews_while_held(self) -> None:
         self.assertIn("PTZ_RENEW_INTERVAL_MS = 1200", self.html)
-        self.assertIn("ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(); }, PTZ_RENEW_INTERVAL_MS);", self.html)
+        self.assertIn("ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(true); }, PTZ_RENEW_INTERVAL_MS);", self.html)
         self.assertIn("move_timeout_seconds=PTZ_MOVE_TIMEOUT_SECONDS", (ROOT / "camadmiral" / "app.py").read_text(encoding="utf-8"))
 
     def test_presets_endpoint_keeps_movement_controls_when_presets_are_unsupported(self) -> None:
-        self.assertIn('if (ptzCameraUuid !== cameraUuid || !result || !result.ptz_available) return;', self.html)
+        self.assertIn('if (view !== ptzView || ptzCameraUuid !== cameraUuid) return;', self.html)
+        self.assertIn('if (!result?.ptz_available)', self.html)
         self.assertIn("ptzPresetSelect.disabled = !hasPresets;", self.html)
         app_py = (ROOT / "camadmiral" / "app.py").read_text(encoding="utf-8")
         self.assertIn('"ptz_available": True, "presets": []', app_py)
