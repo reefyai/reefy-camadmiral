@@ -51,11 +51,15 @@ SERVICES = envelope(
 PROFILES = envelope(
     'xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"',
     '<trt:GetProfilesResponse>'
-    '<trt:Profiles token="main"><tt:Name>Main stream</tt:Name><tt:VideoEncoderConfiguration>'
+    '<trt:Profiles token="main"><tt:Name>Main stream</tt:Name>'
+    '<tt:VideoSourceConfiguration><tt:SourceToken>sensor</tt:SourceToken></tt:VideoSourceConfiguration>'
+    '<tt:VideoEncoderConfiguration>'
     f'<tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>{MAIN_WIDTH}</tt:Width><tt:Height>{MAIN_HEIGHT}</tt:Height></tt:Resolution>'
     f'<tt:RateControl><tt:FrameRateLimit>{MAIN_FPS}</tt:FrameRateLimit><tt:BitrateLimit>2048</tt:BitrateLimit></tt:RateControl>'
     f'</tt:VideoEncoderConfiguration>{PTZ_LINK}</trt:Profiles>'
-    '<trt:Profiles token="sub"><tt:Name>Sub stream</tt:Name><tt:VideoEncoderConfiguration>'
+    '<trt:Profiles token="sub"><tt:Name>Sub stream</tt:Name>'
+    '<tt:VideoSourceConfiguration><tt:SourceToken>sensor</tt:SourceToken></tt:VideoSourceConfiguration>'
+    '<tt:VideoEncoderConfiguration>'
     f'<tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>{SUB_WIDTH}</tt:Width><tt:Height>{SUB_HEIGHT}</tt:Height></tt:Resolution>'
     f'<tt:RateControl><tt:FrameRateLimit>{SUB_FPS}</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl>'
     '</tt:VideoEncoderConfiguration></trt:Profiles></trt:GetProfilesResponse>',

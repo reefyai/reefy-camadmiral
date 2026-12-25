@@ -789,6 +789,13 @@ automatic recovery and a new successful movement. The gate log records
 `ONVIF PTZ browser E2E passed` with the synthetic camera event trace.
 Position is simulated numerically. The video pixels do not move.
 
+The advertised PTZ address returns unrelated SOAP with HTTP 200. The
+working fallback accepts only the main profile. Both video profiles share
+one video source. Run the endpoint and channel checks separately with
+`python3 -m unittest tests.test_app.PtzApiTests tests.test_onvif_client.OnvifPtzClientTests`.
+The imported camera test reverses the channels and requires Move, Stop
+and Go to reject missing or ambiguous matches without changing stored streams.
+
 ### Typed ONVIF discovery
 
 Run `python3 e2e/run.py` in the standard Docker lab. The multi-subnet

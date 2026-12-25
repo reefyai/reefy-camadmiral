@@ -312,7 +312,7 @@ def _safe_service_url(value: str, candidate_ip: str) -> str | None:
     return urllib.parse.urlunsplit(parsed._replace(fragment=""))
 
 
-def _profiles(root: ET.Element) -> list[dict[str, Any]]:
+def _profiles(root: ET.Element, *, for_ptz: bool = False) -> list[dict[str, Any]]:
     profiles: list[dict[str, Any]] = []
     for element in root.iter():
         if _local_name(element.tag) != "Profiles":
@@ -341,7 +341,12 @@ def _profiles(root: ET.Element) -> list[dict[str, Any]]:
                 "ptz_configuration_token": _child_token(element, "PTZConfiguration"),
             }
         )
-        if len(profiles) >= MAX_PROFILES:
+        if for_ptz:
+            source = next((child for child in element if _local_name(child.tag) == "VideoSourceConfiguration"), None)
+            profiles[-1]["source"] = _first_text(source, "SourceToken") if source is not None else None
+            if len(profiles) > MAX_PROFILES:
+                raise OnvifInspectionError("ptz_unavailable", "Too many profiles to verify the PTZ channel")
+        elif len(profiles) >= MAX_PROFILES:
             break
     return profiles
 
@@ -373,6 +378,29 @@ def device_service_url(candidate: dict[str, Any]) -> str:
     """Return the candidate's validated ONVIF device service URL, for callers that
     only need PTZ/other service discovery without a full media-profile inspection."""
     return _safe_candidate_url(candidate)
+
+
+def _stream_uri(
+    media_url: str, token: str, candidate_ip: str, timeout: float,
+    username: str | None, password: str | None,
+) -> str | None:
+    body = (
+        "<trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream>"
+        "<tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport>"
+        "</trt:StreamSetup>"
+        f"<trt:ProfileToken>{escape(str(token))}</trt:ProfileToken>"
+        "</trt:GetStreamUri>"
+    )
+    response = _soap_post(
+        media_url,
+        f"{MEDIA_NAMESPACE}/GetStreamUri",
+        body,
+        timeout,
+        username,
+        password,
+    )
+    uri = _first_text(response, "Uri")
+    return _safe_rtsp_uri(uri, candidate_ip) if uri else None
 
 
 def inspect_onvif_candidate(
@@ -427,23 +455,7 @@ def inspect_onvif_candidate(
         raise OnvifInspectionError("no_profiles", "Camera did not report ONVIF media profiles")
 
     for profile in profiles:
-        body = (
-            "<trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream>"
-            "<tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport>"
-            "</trt:StreamSetup>"
-            f"<trt:ProfileToken>{escape(str(profile['token']))}</trt:ProfileToken>"
-            "</trt:GetStreamUri>"
-        )
-        response = _soap_post(
-            used_media_url,
-            f"{MEDIA_NAMESPACE}/GetStreamUri",
-            body,
-            timeout,
-            username,
-            password,
-        )
-        uri = _first_text(response, "Uri")
-        profile["uri"] = _safe_rtsp_uri(uri, candidate_ip) if uri else None
+        profile["uri"] = _stream_uri(used_media_url, profile["token"], candidate_ip, timeout, username, password)
 
     return {
         "status": "ok",
@@ -507,6 +519,31 @@ def discover_ptz_service(
     raise OnvifInspectionError("ptz_unavailable", "Camera does not advertise a working ONVIF PTZ service")
 
 
+def _ptz_stream_key(uri: str | None, candidate_ip: str) -> tuple | None:
+    # Preserve the query: recorders often distinguish channels only by query parameters.
+    try:
+        safe = _safe_rtsp_uri(uri or "", candidate_ip)
+        if safe:
+            parsed = urllib.parse.urlsplit(safe)
+            port = parsed.port or (554 if parsed.scheme == "rtsp" else 322)
+            return parsed.scheme, port, parsed.path or "/", parsed.query
+    except ValueError:
+        pass
+    return None
+
+
+def _bound_ptz_token(profiles: list[dict[str, Any]], selected: dict[str, Any]) -> str:
+    linked = [p for p in profiles if p["ptz_configuration_token"]]
+    if selected["ptz_configuration_token"] or not linked:
+        return selected["token"]
+    # Some cameras expose PTZ on the main stream only. Require an explicit
+    # shared video source before using it for a substream.
+    peers = [p for p in linked if selected["source"] and p["source"] == selected["source"]]
+    if len({p["ptz_configuration_token"] for p in peers}) == 1:
+        return peers[0]["token"]
+    raise OnvifInspectionError("ptz_unavailable", "No unique PTZ configuration for the live video source")
+
+
 def select_ptz_profile(
     device_url: str,
     candidate_ip: str,
@@ -514,15 +551,10 @@ def select_ptz_profile(
     timeout: float = 4.0,
     username: str | None = None,
     password: str | None = None,
+    *,
+    stream_uri: str | None = None,
 ) -> str:
-    """Pick a profile token that is actually linked to a PTZ configuration.
-
-    Some cameras report the link (a <PTZConfiguration> under the profile) and
-    some don't even though PTZ still works on them, so this only overrides
-    preferred_profile_token when the camera's own profiles clearly point to a
-    different, PTZ-capable profile; otherwise it falls back to
-    preferred_profile_token so already-working cameras are unaffected.
-    """
+    """Resolve native profile IDs directly and imported streams by their ONVIF RTSP URI."""
     services = _soap_post(
         device_url,
         f"{DEVICE_NAMESPACE}/GetServices",
@@ -548,16 +580,26 @@ def select_ptz_profile(
             if exc.code == "credentials_required":
                 raise
             continue
-        profiles = _profiles(response)
-        ptz_profiles = [profile for profile in profiles if profile.get("ptz_configuration_token")]
-        if not ptz_profiles:
+        profiles = _profiles(response, for_ptz=True)
+        if not profiles:
             continue
-        if any(profile["token"] == preferred_profile_token for profile in ptz_profiles):
-            return str(preferred_profile_token)
-        return str(ptz_profiles[0]["token"])
-    if preferred_profile_token:
-        return preferred_profile_token
-    raise OnvifInspectionError("no_profiles", "Camera has no ONVIF stream profile on file")
+        if len({p["token"] for p in profiles}) != len(profiles):
+            raise OnvifInspectionError("ptz_unavailable", "Duplicate ONVIF profile tokens")
+        if preferred_profile_token:
+            matches = [p for p in profiles if p["token"] == preferred_profile_token]
+        else:
+            target = _ptz_stream_key(stream_uri, candidate_ip)
+            if not target:
+                break
+            matches = []
+            for profile in profiles:
+                uri = _stream_uri(safe_media_url, profile["token"], candidate_ip, timeout, username, password)
+                if _ptz_stream_key(uri, candidate_ip) == target:
+                    matches.append(profile)
+        if len(matches) == 1:
+            return _bound_ptz_token(profiles, matches[0])
+        break
+    raise OnvifInspectionError("ptz_unavailable", "Cannot identify a unique profile for the live stream")
 
 
 def get_ptz_configurations(

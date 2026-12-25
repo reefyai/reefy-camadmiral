@@ -388,9 +388,11 @@ PROFILES_WITH_PTZ_LINK = b"""<?xml version="1.0"?>
  xmlns:tt="http://www.onvif.org/ver10/schema">
  <env:Body><trt:GetProfilesResponse>
   <trt:Profiles token="profile_main"><tt:Name>Main stream</tt:Name>
+   <tt:VideoSourceConfiguration><tt:SourceToken>sensor</tt:SourceToken></tt:VideoSourceConfiguration>
    <tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding></tt:VideoEncoderConfiguration>
   </trt:Profiles>
   <trt:Profiles token="profile_ptz"><tt:Name>PTZ stream</tt:Name>
+   <tt:VideoSourceConfiguration><tt:SourceToken>sensor</tt:SourceToken></tt:VideoSourceConfiguration>
    <tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding></tt:VideoEncoderConfiguration>
    <tt:PTZConfiguration token="ptz0"><tt:Name>ptz0</tt:Name></tt:PTZConfiguration>
   </trt:Profiles>
@@ -560,6 +562,20 @@ class OnvifPtzClientTests(unittest.TestCase):
             )
 
         self.assertEqual(profile_token, "profile_ptz")
+
+    def test_ptz_profile_never_switches_to_another_video_source(self):
+        profiles = PROFILES_WITH_PTZ_LINK.replace(b">sensor<", b">other<", 1)
+        # Audio may be shared across independent camera channels.
+        profiles = profiles.replace(
+            b"<tt:VideoSourceConfiguration>",
+            b"<tt:AudioSourceConfiguration><tt:SourceToken>mic</tt:SourceToken></tt:AudioSourceConfiguration>"
+            b"<tt:VideoSourceConfiguration>",
+        )
+        with patch.object(onvif_client.urllib.request, "urlopen",
+                          side_effect=[FakeResponse(SERVICES), FakeResponse(profiles)]):
+            with self.assertRaises(onvif_client.OnvifInspectionError):
+                onvif_client.select_ptz_profile("http://192.168.10.20/onvif/device_service",
+                                                "192.168.10.20", "profile_main")
 
     def test_select_ptz_profile_falls_back_to_preferred_when_no_link_is_reported(self) -> None:
         # Some cameras (e.g. cheap XMeye/Xiongmai stacks) support PTZ without

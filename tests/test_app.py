@@ -1,5 +1,6 @@
 import json
 import ipaddress
+import xml.etree.ElementTree as ET
 import tempfile
 import threading
 import unittest
@@ -3378,7 +3379,8 @@ class PtzApiTests(unittest.TestCase):
     def _repository(profile_token: str = "profile-main", credentials=("admin", "secret")):
         repository = Mock(**{"camera_identity_links.return_value": {}})
         repository.camera.return_value = {"camera_uuid": "camera-1", "candidate_uuid": "candidate-1"}
-        repository.adoption_for_candidate.return_value = {"streams": [{"profile_token": profile_token}]}
+        repository.preview_stream_for_camera.return_value = {"stream_uuid": "live"}
+        repository.adoption_for_candidate.return_value = {"streams": [{"stream_uuid": "live", "profile_token": profile_token}]}
         repository.credentials_for_candidate.return_value = credentials
         return repository
 
@@ -3390,6 +3392,56 @@ class PtzApiTests(unittest.TestCase):
             "status": "online",
             "onvif": {"service_urls": ["http://192.168.10.20/onvif/device_service"]},
         } | overrides
+
+    def test_imported_channels_follow_preview_uri_and_refuse_ambiguous_targets(self):
+        repository = self._repository()
+        streams = repository.adoption_for_candidate.return_value["streams"]
+        streams.insert(0, {"stream_uuid": "other", "profile_token": "a"})
+        streams[1].update(profile_token="import-local", source_kind="manual_rtsp",
+                          uri="rtsp://192.168.10.20/live?channel=2")
+        original = json.dumps(streams)
+        channels = {"a": 1, "b": 2}
+
+        def camera(url, action, body, *args):
+            if action.endswith("/GetServices"):
+                return ET.fromstring("<GetServicesResponse/>")
+            if action.endswith("/GetProfiles"):
+                return ET.fromstring(
+                    '<GetProfilesResponse><Profiles token="a"><PTZConfiguration token="first"/></Profiles>'
+                    '<Profiles token="b"><PTZConfiguration token="second"/></Profiles></GetProfilesResponse>'
+                )
+            self.assertTrue(action.endswith("/GetStreamUri"), action)
+            token = "a" if ">a<" in body else "b"
+            return ET.fromstring(f"<Uri>rtsp://192.168.10.20:554/live?channel={channels[token]}</Uri>")
+
+        with (
+            patch.object(app_module, "_repository", return_value=repository),
+            patch.object(app_module, "_find_candidate", return_value=self._candidate()),
+            patch.object(app_module, "discover_ptz_service", return_value="ptz"),
+            patch("camadmiral.onvif_client._soap_post", side_effect=camera),
+            patch.object(app_module, "continuous_move") as move,
+            patch.object(app_module, "ptz_stop") as stop,
+            patch.object(app_module, "goto_preset") as goto,
+        ):
+            request = app_module.CameraPtzMoveRequest(pan=0.5, tilt=0, zoom=0)
+            for first, second, expected in [(1, 2, "b"), (2, 1, "a"), (2, 2, None), (1, 3, None)]:
+                for command in (move, stop, goto):
+                    command.reset_mock()
+                channels.update(a=first, b=second)
+                with self.subTest(channels=dict(channels)):
+                    responses = [
+                        app_module.ptz_move("camera-1", request, "ptz-move"),
+                        app_module.ptz_stop_endpoint("camera-1", "ptz-stop"),
+                        app_module.ptz_goto_preset("camera-1", "1", "ptz-goto-preset"),
+                    ]
+                    self.assertEqual([r.status_code for r in responses], [200 if expected else 422] * 3)
+                    for command in (move, stop, goto):
+                        if expected:
+                            command.assert_called_once()
+                            self.assertEqual(command.call_args.args[1], expected)
+                        else:
+                            command.assert_not_called()
+            self.assertEqual(json.dumps(streams), original)
 
     def test_move_requires_the_action_header(self) -> None:
         with self.assertRaises(app_module.HTTPException) as raised:
@@ -3421,6 +3473,7 @@ class PtzApiTests(unittest.TestCase):
             "http://192.168.10.20/onvif/device_service",
             "192.168.10.20",
             "profile-main",
+            stream_uri=None,
             username="admin",
             password="secret",
         )

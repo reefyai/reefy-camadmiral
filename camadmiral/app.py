@@ -2468,7 +2468,14 @@ def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | N
     adoption = repository.adoption_for_candidate(str(camera["candidate_uuid"]))
     if not adoption or not adoption["streams"]:
         raise _PtzUnavailable(422, "no_profiles", "Camera has no ONVIF stream profile on file")
-    stored_profile_token = str(adoption["streams"][0]["profile_token"])
+    preview = repository.preview_stream_for_camera(camera_uuid)
+    stream = next((item for item in adoption["streams"]
+                   if preview and item["stream_uuid"] == preview["stream_uuid"]), None)
+    if stream is None:
+        raise _PtzUnavailable(422, "no_profiles", "No matching live stream")
+    # Imported and manual streams have local tokens, not ONVIF profile IDs.
+    native = stream.get("source_kind", "onvif") == "onvif"
+    stored_profile_token = str(stream["profile_token"]) if native else None
     candidate = _find_candidate(str(camera["candidate_uuid"]))
     if not candidate or candidate.get("identity_conflict") or not (
         candidate.get("status") == "online"
@@ -2482,7 +2489,8 @@ def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | N
         device_url = device_service_url(candidate)
         ptz_url = discover_ptz_service(device_url, candidate_ip, username=username, password=password)
         profile_token = select_ptz_profile(
-            device_url, candidate_ip, stored_profile_token, username=username, password=password
+            device_url, candidate_ip, stored_profile_token, username=username, password=password,
+            stream_uri=None if native else stream.get("uri"),
         )
     except OnvifInspectionError as exc:
         code = 401 if exc.code == "credentials_required" else 503 if exc.code == "unreachable" else 422
