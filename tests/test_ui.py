@@ -851,6 +851,56 @@ CONTROLS
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """.replace("CONTROLS", self.html[start:stop]))
 
+    def test_renewals_do_not_pile_up_ahead_of_stop(self) -> None:
+        # Several renew ticks firing before any of them reaches the network
+        # (a slow camera, or just a short hold) must coalesce to at most one
+        # queued renewal, and Stop must invalidate it rather than let it (or
+        # several) reach the camera after release.
+        script = """
+const assert = require('node:assert/strict');
+const calls = [];
+const fetch = async (url, options) => {
+  calls.push({action: options.headers['X-CamAdmiral-Action']});
+  return {ok: true, json: async () => ({status: 'ok'})};
+};
+let scheduled = null;
+const window = {
+  setInterval: (fn) => { scheduled = fn; return 1; },
+  clearInterval: () => { scheduled = null; },
+};
+HELPER
+ptzCameraUuid = 'camera-1';
+(async () => {
+  ptzMove(1, 0, 0);
+  scheduled();
+  scheduled();
+  scheduled();
+  ptzStop();
+  await ptzRequestChain;
+  assert.deepEqual(calls.map(c => c.action), ['ptz-move', 'ptz-stop']);
+
+  // Finish the initial Move, then release with a renewal queued but not sent.
+  // A new hold before the queue drains must not revive the old renewal.
+  calls.length = 0;
+  ptzMove(1, 0, 0);
+  await ptzRequestChain;
+  scheduled();
+  scheduled();
+  scheduled();
+  ptzStop();
+  ptzMove(-1, 0, 0);
+  await ptzRequestChain;
+  scheduled();
+  scheduled();
+  await ptzRequestChain;
+  ptzStop();
+  await ptzRequestChain;
+  assert.deepEqual(calls.map(c => c.action),
+    ['ptz-move', 'ptz-stop', 'ptz-move', 'ptz-move', 'ptz-stop']);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        self._run(script)
+
     def test_move_includes_camera_side_timeout_and_renews_while_held(self) -> None:
         self.assertIn("PTZ_RENEW_INTERVAL_MS = 1200", self.html)
         self.assertIn("ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(true); }, PTZ_RENEW_INTERVAL_MS);", self.html)

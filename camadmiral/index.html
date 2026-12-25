@@ -3412,6 +3412,7 @@
     let ptzHeld = false;
     let ptzView = null;
     let ptzPendingMoves = 0;
+    let ptzRenewGeneration = 0;
     let ptzRenewTimer = null;
     let ptzLastVector = {pan: 0, tilt: 0, zoom: 0};
     // Requests are chained (never fired concurrently) so a Stop issued right
@@ -3443,12 +3444,15 @@
       });
     }
 
-    function ptzEnqueue(path, actionHeader, body) {
+    function ptzEnqueue(path, actionHeader, body, renewalGeneration) {
       if (!ptzCameraUuid) return ptzRequestChain;
       const cameraUuid = ptzCameraUuid;
       const view = ptzView;
       const movementEpoch = view?.movementEpoch;
       ptzRequestChain = ptzRequestChain.then(async () => {
+        // Stop invalidates queued renewals even if another hold has started.
+        // The initial Move and any in-flight request keep their original order.
+        if (renewalGeneration !== undefined && renewalGeneration !== ptzRenewGeneration) return;
         const stop = path === "ptz/stop";
         if (!stop && view && (view !== ptzView || !view.ready)) return;
         // Never replay movement queued before entering fullscreen.
@@ -3476,7 +3480,8 @@
       if ((renew && ptzPendingMoves) || (ptzView && !ptzView.ready)) return;
       const {pan, tilt, zoom} = ptzLastVector;
       ptzPendingMoves++;
-      ptzEnqueue("ptz/move", "ptz-move", {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5})
+      const velocity = {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5};
+      ptzEnqueue("ptz/move", "ptz-move", velocity, renew ? ptzRenewGeneration : undefined)
         .finally(() => { ptzPendingMoves--; });
     }
 
@@ -3494,6 +3499,7 @@
     }
 
     function ptzStop() {
+      ptzRenewGeneration++;
       if (ptzRenewTimer) { window.clearInterval(ptzRenewTimer); ptzRenewTimer = null; }
       ptzHeld = false;
       // Always enqueue a real Stop call, even if we don't think anything is
