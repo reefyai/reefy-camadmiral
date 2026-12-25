@@ -85,17 +85,6 @@ Open a camera from the dashboard to watch its existing stream without opening an
 connection to the camera. **Live view supports pan, tilt and zoom (PTZ)** on compatible
 ONVIF cameras.
 
-- **Pan and tilt.** Hold an arrow to move the camera. Release to stop, or press the red square.
-- **Zoom.** Hold **+** or **−** to zoom in or out. CamAdmiral hides these buttons when the
-  camera reports no continuous zoom support over ONVIF. Zoom in the vendor's app alone
-  doesn't guarantee [ONVIF zoom support](docs/camera-compatibility.md).
-- **Presets.** If the camera has a free preset slot, enter a name and choose **Save** to
-  store the current position on the camera. Select a saved position and choose **Go** to
-  return to it.
-
-Controls overlay the lower-left corner of the video on desktop and sit below it in windows
-narrower than 960 pixels. Entering fullscreen stops camera movement and hides the controls.
-
 ![Desktop Live view with direction arrows, Stop, Zoom and preset controls over a simulated front entrance feed](docs/images/camadmiral-live-view.png)
 
 ## Stable downstream streams
