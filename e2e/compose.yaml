@@ -212,6 +212,7 @@ services:
     mac_address: "02:00:00:00:00:13"
     environment:
       ONVIF_PTZ: "1"
+      ONVIF_TYPED_UNICAST_ONLY: "1"
     ports:
       - "127.0.0.1::8080"
     volumes:

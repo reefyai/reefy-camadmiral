@@ -1230,6 +1230,16 @@ def multi_subnet_discovery() -> None:
     )
     if camera is None:
         raise ScenarioFailure("Full multi-subnet discovery missed the RTSP-only camera")
+    if camera.get("onvif"):
+        raise ScenarioFailure("An RTSP-only camera gained an unrelated ONVIF identity")
+    matches = [item for item in scanned["devices"] if item.get("ip") == "172.30.0.13"]
+    if len(matches) != 1 or not matches[0].get("rtsp"):
+        raise ScenarioFailure("Expected one RTSP camera before checking typed discovery")
+    service = matches[0].get("onvif") or {}
+    if (service.get("endpoint_reference") != ONVIF_ENDPOINT
+            or "http://172.30.0.13:8080/onvif/device_service" not in service.get("service_urls", [])):
+        raise ScenarioFailure("Full scan missed typed-only ONVIF service on verified RTSP camera")
+    print("typed-unicast discovery passed", json.dumps({"onvif": True, "rtsp": True, "rtsp_only_preserved": True}))
     if scanned.get("network", {}).get("subnet") != "172.30.0.0/24":
         raise ScenarioFailure("Full discovery did not preserve the default LAN as primary")
     raw_log = "\n".join(str(line) for line in scanned.get("raw_log", []))
