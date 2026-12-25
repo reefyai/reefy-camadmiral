@@ -210,6 +210,10 @@ services:
     image: camadmiral-e2e:local
     entrypoint: ["python", "/e2e/fake_onvif.py"]
     mac_address: "02:00:00:00:00:13"
+    environment:
+      ONVIF_PTZ: "1"
+    ports:
+      - "127.0.0.1::8080"
     volumes:
       - ./fake_onvif.py:/e2e/fake_onvif.py:ro
       - ./fixtures/camera-onvif.yaml:/e2e/camera-onvif.yaml:ro
