@@ -22,6 +22,9 @@ as Frigate.
 
 ## Discover and adopt cameras
 
+See [Camera compatibility](docs/camera-compatibility.md) for tested models, setup steps,
+ONVIF discovery issues and PTZ limitations.
+
 CamAdmiral scans the local network for ONVIF and RTSP cameras. It includes an embedded,
 independently maintained compatibility database of RTSP URL paths sourced from public
 first-party vendor documentation. This lets CamAdmiral automatically try a bounded set of
