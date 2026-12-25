@@ -272,7 +272,107 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
             or recovered["events"].count("GetPresets") <= moving["events"].count("GetPresets")):
         raise UiScenarioFailure(f"Unexpected replay or missing discovery: {recovered}")
     hold("Down", [0, -0.5, 0])
+
+    def assert_toolbar(overlay=False):
+        expect(panel).to_be_visible()
+        expect(page.locator("#ptz-toggle")).to_have_count(0)
+        layout = panel.evaluate("""(controls, overlay) => {
+            const frame = document.querySelector('.live-frame');
+            const area = frame.getBoundingClientRect();
+            const box = controls.getBoundingClientRect();
+            const body = controls.parentElement;
+            const fullscreen = document.querySelector('#live-fullscreen').getBoundingClientRect();
+            return {
+                placement: overlay
+                    ? box.left >= area.left && box.left - area.left < 24 &&
+                      box.top >= area.top && box.right < area.right &&
+                      box.bottom <= area.bottom && area.bottom - box.bottom < 24
+                    : box.top >= area.bottom,
+                clear: !frame.contains(controls) && (box.top >= fullscreen.bottom || box.right <= fullscreen.left),
+                fits: body.scrollWidth <= body.clientWidth && controls.scrollWidth <= controls.clientWidth,
+                inside: [...controls.querySelectorAll('button, select, input')].every(input => {
+                    const rect = input.getBoundingClientRect();
+                    return !rect.width || (rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1 &&
+                        rect.left >= box.left - 1 && rect.right <= box.right + 1);
+                }),
+            };
+        }""", overlay)
+        if not all(layout.values()):
+            raise UiScenarioFailure(f"PTZ layout failed at {page.viewport_size}: {layout}")
+
+    assert_toolbar()
+    fullscreen = page.locator("#live-fullscreen")
+    expect(fullscreen).to_have_accessible_name("Open fullscreen")
+    # Enter fullscreen while still holding the pointer. Stop must arrive
+    # before pointer release, without relying on the camera timeout.
+    button("Right").hover()
+    page.mouse.down()
+    try:
+        moving = wait_for("pan before fullscreen", lambda s: s["velocity"] == [0.5, 0, 0])
+        fullscreen.press("Enter")
+        expect(panel).to_be_hidden()
+        expect(page.locator("#live-title")).to_be_hidden()
+        expect(fullscreen).to_have_accessible_name("Exit fullscreen")
+        expect(page.locator("#live-modal button:visible")).to_have_count(1)
+        expect(page.locator(".live-frame #ptz-console")).to_have_count(0)
+        stopped = wait_for("Stop while hidden", lambda s: not any(s["velocity"]) and
+                           s["events"].count("Stop") > moving["events"].count("Stop"))
+        if stopped["events"].count("Timeout") != moving["events"].count("Timeout"):
+            raise UiScenarioFailure("Camera timed out instead of receiving Stop")
+        frame_count = len(frames)
+        wait_for("video while controls hidden", lambda _: len(frames) > frame_count)
+        page.wait_for_timeout(1400)  # Cross the movement renewal interval.
+        if state()["events"].count("ContinuousMove") != stopped["events"].count("ContinuousMove"):
+            raise UiScenarioFailure("Hidden controls renewed camera movement")
+    finally:
+        page.mouse.up()
+    fullscreen.click()
+    expect(fullscreen).to_have_accessible_name("Open fullscreen")
+    assert_toolbar()
+    expect(select).to_have_value("slot-1")
     page.locator("#live-close").click()
+
+    def presets_response(response):
+        return response.request.method == "GET" and response.url.endswith("/ptz/presets")
+
+    page.reload(wait_until="domcontentloaded")
+    fixed = page.locator("#camera-rows tr.camera-row").filter(has_text="Synthetic open camera")
+    with page.expect_response(presets_response) as fixed_response:
+        fixed.locator(".preview-cell").click()
+    if fixed_response.value.json().get("ptz_available") is not False:
+        raise UiScenarioFailure("Expected a fixed RTSP camera without PTZ")
+    expect(page.locator("#ptz-toggle")).to_have_count(0)
+    expect(panel).to_be_hidden()
+    page.locator("#live-close").click()
+    with page.expect_response(presets_response):
+        preview.click()
+    expect(select).to_have_value("slot-1")
+    assert_toolbar()
+    original_viewport = page.viewport_size
+    page.set_viewport_size({"width": 844, "height": 390})
+    assert_toolbar()
+    page.set_viewport_size({"width": 1280, "height": 850})
+    assert_toolbar(overlay=True)
+    expect(select).to_have_value("slot-1")
+    hold("Right", [0.5, 0, 0])
+    fullscreen.click()
+    expect(panel).to_be_hidden()
+    expect(fullscreen).to_have_accessible_name("Exit fullscreen")
+    fullscreen.click()
+    expect(fullscreen).to_have_accessible_name("Open fullscreen")
+    assert_toolbar(overlay=True)
+    page.set_viewport_size(original_viewport)
+    assert_toolbar()
+    expect(select.locator("option")).to_have_text([name])
+    hold("Left", [-0.5, 0, 0])
+    if state()["presets"] != expected:
+        raise UiScenarioFailure("Entering fullscreen changed saved presets")
+    page.locator("#live-close").click()
+    preview.click()
+    expect(panel).to_be_visible()
+    expect(button("Zoom in")).to_be_enabled()
+    page.locator("#live-close").click()
+    print("PTZ toolbar E2E passed", json.dumps({"mobile_below": True, "desktop_overlay": True, "fullscreen_stop": True, "fixed_hidden": True}), flush=True)
     page.remove_listener("websocket", record_live)
     print("ONVIF PTZ browser E2E passed", len(frames), "frames", json.dumps(state(), sort_keys=True), flush=True)
 
@@ -465,6 +565,8 @@ def assert_mobile_camera_actions(page: Page) -> None:
         expect(up).to_be_enabled(timeout=10000)
         expect(panel.locator("#ptz-preset-select")).to_have_value("1")
         expect(panel.locator(".ptz-zoom")).to_be_hidden()
+        expect(page.locator("#ptz-toggle")).to_have_count(0)
+        expect(page.locator(".live-frame #ptz-console")).to_have_count(0)
         if "write" in ptz_calls or ptz_calls.count("list") < 3:
             raise UiScenarioFailure("Unexpected PTZ requests during offline recovery")
         page.locator("#live-close").click()
