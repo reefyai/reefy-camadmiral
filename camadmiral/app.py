@@ -2435,6 +2435,7 @@ def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | N
     if not adoption or not adoption["streams"]:
         raise _PtzUnavailable(422, "no_profiles", "Camera has no ONVIF stream profile on file")
     stored_profile_token = str(adoption["streams"][0]["profile_token"])
+    stored_uri = adoption["streams"][0].get("uri")
     candidate = _find_candidate(str(camera["candidate_uuid"]))
     if candidate is None or candidate.get("status") != "online":
         raise _PtzUnavailable(409, "offline", "Camera is offline")
@@ -2444,8 +2445,19 @@ def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | N
     try:
         device_url = device_service_url(candidate)
         ptz_url = discover_ptz_service(device_url, candidate_ip, username=username, password=password)
+        # stored_uri disambiguates which of a shared device's PTZ-capable
+        # profiles belongs to THIS logical camera when several imported
+        # channels live on the same physical ONVIF device (see
+        # select_ptz_profile's docstring) — without it, a camera whose stored
+        # token never matches anything the device reports could have its
+        # commands silently sent to a different channel's actuator.
         profile_token = select_ptz_profile(
-            device_url, candidate_ip, stored_profile_token, username=username, password=password
+            device_url,
+            candidate_ip,
+            stored_profile_token,
+            preferred_uri=str(stored_uri) if stored_uri else None,
+            username=username,
+            password=password,
         )
     except OnvifInspectionError as exc:
         code = 401 if exc.code == "credentials_required" else 503 if exc.code == "unreachable" else 422

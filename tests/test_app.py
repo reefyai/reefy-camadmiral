@@ -3421,6 +3421,7 @@ class PtzApiTests(unittest.TestCase):
             "http://192.168.10.20/onvif/device_service",
             "192.168.10.20",
             "profile-main",
+            preferred_uri=None,
             username="admin",
             password="secret",
         )
@@ -3472,6 +3473,33 @@ class PtzApiTests(unittest.TestCase):
         self.assertEqual(stop_call.call_count, 2)
         stop_call.assert_called_with(
             "http://192.168.10.20/onvif/ptz", "profile-ptz", username="admin", password="secret"
+        )
+
+    def test_move_passes_the_stored_stream_uri_so_shared_devices_can_be_disambiguated(self) -> None:
+        # A camera adopted via an imported stream carries the stream's real
+        # source URI on file; it must reach select_ptz_profile so a device
+        # shared by several logical cameras resolves to the right one.
+        repository = self._repository()
+        repository.adoption_for_candidate.return_value = {
+            "streams": [{"profile_token": "import-abc123", "uri": "rtsp://192.168.10.20:554/ch2"}]
+        }
+        with (
+            patch.object(app_module, "_repository", return_value=repository),
+            patch.object(app_module, "_find_candidate", return_value=self._candidate()),
+            patch.object(app_module, "device_service_url", return_value="http://192.168.10.20/onvif/device_service"),
+            patch.object(app_module, "discover_ptz_service", return_value="http://192.168.10.20/onvif/ptz"),
+            patch.object(app_module, "select_ptz_profile", return_value="profile-b") as select_profile,
+            patch.object(app_module, "continuous_move"),
+        ):
+            app_module.ptz_move("camera-1", app_module.CameraPtzMoveRequest(pan=0, tilt=0, zoom=0), "ptz-move")
+
+        select_profile.assert_called_once_with(
+            "http://192.168.10.20/onvif/device_service",
+            "192.168.10.20",
+            "import-abc123",
+            preferred_uri="rtsp://192.168.10.20:554/ch2",
+            username="admin",
+            password="secret",
         )
 
     def test_presets_reports_ptz_unavailable_when_the_camera_has_no_profile_on_file(self) -> None:

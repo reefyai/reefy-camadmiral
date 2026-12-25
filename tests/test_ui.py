@@ -670,9 +670,43 @@ ptzCameraUuid = 'camera-1';
 """
         self._run(script)
 
+    def test_renewals_do_not_pile_up_ahead_of_stop(self) -> None:
+        # Several renew ticks firing before any of them reaches the network
+        # (a slow camera, or just a short hold) must coalesce to at most one
+        # queued renewal, and Stop must invalidate it rather than let it (or
+        # several) reach the camera after release.
+        script = """
+const assert = require('node:assert/strict');
+const calls = [];
+const fetch = async (url, options) => {
+  calls.push({action: options.headers['X-CamAdmiral-Action']});
+  return {ok: true, json: async () => ({status: 'ok'})};
+};
+let scheduled = null;
+const window = {
+  setInterval: (fn) => { scheduled = fn; return 1; },
+  clearInterval: () => { scheduled = null; },
+};
+HELPER
+ptzCameraUuid = 'camera-1';
+(async () => {
+  ptzMove(1, 0, 0);   // initial Move queued
+  scheduled();        // renew tick 1 -> queued
+  scheduled();        // renew tick 2 -> must be coalesced, not queued again
+  scheduled();        // renew tick 3 -> same
+  ptzStop();          // released while the one queued renewal hasn't sent yet
+  await ptzRequestChain;
+  // Only the initial Move and the Stop ever reached the network.
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].action, 'ptz-move');
+  assert.equal(calls[1].action, 'ptz-stop');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        self._run(script)
+
     def test_move_includes_camera_side_timeout_and_renews_while_held(self) -> None:
         self.assertIn("PTZ_RENEW_INTERVAL_MS = 1200", self.html)
-        self.assertIn("ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(); }, PTZ_RENEW_INTERVAL_MS);", self.html)
+        self.assertIn("ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendRenewal(); }, PTZ_RENEW_INTERVAL_MS);", self.html)
         self.assertIn("move_timeout_seconds=PTZ_MOVE_TIMEOUT_SECONDS", (ROOT / "camadmiral" / "app.py").read_text(encoding="utf-8"))
 
     def test_presets_endpoint_keeps_movement_controls_when_presets_are_unsupported(self) -> None:

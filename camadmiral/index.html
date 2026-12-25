@@ -3354,6 +3354,16 @@
     // actually gone out — a quick tap can't let Stop overtake Move on the
     // wire and leave the camera moving after the button was released.
     let ptzRequestChain = Promise.resolve();
+    // Renewal Moves (periodic, while a button is held) are tagged with this
+    // generation and only one is ever allowed to sit queued/in-flight at a
+    // time. ptzStop() bumps the generation and frees the slot, so a renewal
+    // that is still waiting in the chain behind a slow request gets skipped
+    // instead of reaching the camera after Stop — a slow camera can't leave
+    // movement running (or re-arm the camera's auto-stop) after release. The
+    // request already in flight when Stop is called is left alone and still
+    // completes, preserving chain ordering.
+    let ptzRenewGeneration = 0;
+    let ptzRenewalPending = false;
     const PTZ_RENEW_INTERVAL_MS = 1200; // well inside the server's PTZ_MOVE_TIMEOUT_SECONDS camera-side timeout
 
     function ptzHide() {
@@ -3373,16 +3383,34 @@
       });
     }
 
-    function ptzEnqueue(path, actionHeader, body) {
+    function ptzEnqueue(path, actionHeader, body, generation) {
       if (!ptzCameraUuid) return ptzRequestChain;
       const cameraUuid = ptzCameraUuid;
-      ptzRequestChain = ptzRequestChain.then(() => ptzRequest(cameraUuid, path, actionHeader, body).catch(() => {}));
+      ptzRequestChain = ptzRequestChain.then(() => {
+        // A renewal tagged with a generation that Stop has since moved past
+        // was still queued when released — drop it rather than send it late.
+        if (generation !== undefined && generation !== ptzRenewGeneration) return undefined;
+        return ptzRequest(cameraUuid, path, actionHeader, body).catch(() => {});
+      });
       return ptzRequestChain;
     }
 
     function ptzSendMove() {
       const {pan, tilt, zoom} = ptzLastVector;
       ptzEnqueue("ptz/move", "ptz-move", {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5});
+    }
+
+    function ptzSendRenewal() {
+      if (ptzRenewalPending) return; // one renewal already queued/in-flight; never pile up more ahead of a Stop
+      ptzRenewalPending = true;
+      const generation = ptzRenewGeneration;
+      const {pan, tilt, zoom} = ptzLastVector;
+      const step = ptzEnqueue(
+        "ptz/move", "ptz-move",
+        {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5},
+        generation
+      );
+      step.then(() => { ptzRenewalPending = false; });
     }
 
     function ptzMove(pan, tilt, zoom = 0) {
@@ -3395,12 +3423,14 @@
       // resend it periodically while the button stays held to keep the motion
       // continuous; this also means a lost renew just lets the camera stop on
       // its own a couple of seconds later, instead of moving forever.
-      ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(); }, PTZ_RENEW_INTERVAL_MS);
+      ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendRenewal(); }, PTZ_RENEW_INTERVAL_MS);
     }
 
     function ptzStop() {
       if (ptzRenewTimer) { window.clearInterval(ptzRenewTimer); ptzRenewTimer = null; }
       ptzHeld = false;
+      ptzRenewGeneration += 1; // invalidate any renewal Move still queued ahead of this Stop
+      ptzRenewalPending = false;
       // Always enqueue a real Stop call, even if we don't think anything is
       // moving right now (an earlier Move may have failed silently, or this
       // may be a defensive Stop before closing the view) — Stop is cheap and

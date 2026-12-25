@@ -486,7 +486,7 @@ def discover_ptz_service(
         if not safe_url:
             continue
         try:
-            _soap_post(
+            probe = _soap_post(
                 safe_url,
                 f"{PTZ_NAMESPACE}/GetConfigurations",
                 "<tptz:GetConfigurations/>",
@@ -499,16 +499,63 @@ def discover_ptz_service(
                 raise
             last_error = exc
             continue
+        # A 200 with well-formed, fault-free XML isn't enough: some endpoints
+        # (a reused device-service path, an unrelated service on a guessed
+        # URL) respond "successfully" to any SOAP body without actually being
+        # the PTZ service. Only accept a response that is really a
+        # GetConfigurationsResponse.
+        if not any(_local_name(element.tag) == "GetConfigurationsResponse" for element in probe.iter()):
+            last_error = OnvifInspectionError(
+                "onvif_error", "Endpoint responded but not with a PTZ GetConfigurationsResponse"
+            )
+            continue
         return safe_url
     if last_error:
         raise last_error
     raise OnvifInspectionError("ptz_unavailable", "Camera does not advertise a working ONVIF PTZ service")
 
 
+def _profile_stream_uri(
+    media_url: str,
+    profile_token: str,
+    candidate_ip: str,
+    timeout: float,
+    username: str | None,
+    password: str | None,
+) -> str | None:
+    body = (
+        "<trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream>"
+        "<tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport>"
+        "</trt:StreamSetup>"
+        f"<trt:ProfileToken>{escape(profile_token)}</trt:ProfileToken>"
+        "</trt:GetStreamUri>"
+    )
+    try:
+        response = _soap_post(media_url, f"{MEDIA_NAMESPACE}/GetStreamUri", body, timeout, username, password)
+    except OnvifInspectionError:
+        return None
+    uri = _first_text(response, "Uri")
+    return _safe_rtsp_uri(uri, candidate_ip) if uri else None
+
+
+def _rtsp_uris_match(a: str | None, b: str | None) -> bool:
+    if not a or not b:
+        return False
+    parsed_a, parsed_b = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
+    port_a = parsed_a.port or 554
+    port_b = parsed_b.port or 554
+    return (
+        (parsed_a.hostname or "").lower() == (parsed_b.hostname or "").lower()
+        and port_a == port_b
+        and parsed_a.path.rstrip("/") == parsed_b.path.rstrip("/")
+    )
+
+
 def select_ptz_profile(
     device_url: str,
     candidate_ip: str,
     preferred_profile_token: str | None,
+    preferred_uri: str | None = None,
     timeout: float = 4.0,
     username: str | None = None,
     password: str | None = None,
@@ -520,6 +567,17 @@ def select_ptz_profile(
     preferred_profile_token when the camera's own profiles clearly point to a
     different, PTZ-capable profile; otherwise it falls back to
     preferred_profile_token so already-working cameras are unaffected.
+
+    A single physical ONVIF device can host several logical cameras (for
+    example a multi-channel camera with each channel imported separately),
+    each with its own synthetic, non-ONVIF profile token that never matches
+    anything the device reports. When more than one of the device's own
+    profiles is PTZ-capable and none matches preferred_profile_token, this
+    disambiguates by comparing preferred_uri (the stream URI this logical
+    camera was adopted with) against each candidate's real GetStreamUri
+    result, and raises rather than guessing when that still can't tell them
+    apart — sending a Move/Stop/Goto to the wrong channel's PTZ actuator is
+    worse than refusing to move it.
     """
     services = _soap_post(
         device_url,
@@ -552,7 +610,25 @@ def select_ptz_profile(
             continue
         if any(profile["token"] == preferred_profile_token for profile in ptz_profiles):
             return str(preferred_profile_token)
-        return str(ptz_profiles[0]["token"])
+        if len(ptz_profiles) == 1:
+            return str(ptz_profiles[0]["token"])
+        if preferred_uri:
+            matches = [
+                profile
+                for profile in ptz_profiles
+                if _rtsp_uris_match(
+                    preferred_uri,
+                    _profile_stream_uri(
+                        safe_media_url, str(profile["token"]), candidate_ip, timeout, username, password
+                    ),
+                )
+            ]
+            if len(matches) == 1:
+                return str(matches[0]["token"])
+        raise OnvifInspectionError(
+            "ambiguous_profile",
+            "Multiple PTZ-capable profiles were found and none could be matched to this camera's stream",
+        )
     if preferred_profile_token:
         return preferred_profile_token
     raise OnvifInspectionError("no_profiles", "Camera has no ONVIF stream profile on file")

@@ -397,10 +397,40 @@ PROFILES_WITH_PTZ_LINK = b"""<?xml version="1.0"?>
  </trt:GetProfilesResponse></env:Body>
 </env:Envelope>"""
 
+PROFILES_TWO_PTZ_LINKS = b"""<?xml version="1.0"?>
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+ xmlns:trt="http://www.onvif.org/ver10/media/wsdl"
+ xmlns:tt="http://www.onvif.org/ver10/schema">
+ <env:Body><trt:GetProfilesResponse>
+  <trt:Profiles token="profile_a"><tt:Name>Channel A</tt:Name>
+   <tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding></tt:VideoEncoderConfiguration>
+   <tt:PTZConfiguration token="ptzA"><tt:Name>ptzA</tt:Name></tt:PTZConfiguration>
+  </trt:Profiles>
+  <trt:Profiles token="profile_b"><tt:Name>Channel B</tt:Name>
+   <tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding></tt:VideoEncoderConfiguration>
+   <tt:PTZConfiguration token="ptzB"><tt:Name>ptzB</tt:Name></tt:PTZConfiguration>
+  </trt:Profiles>
+ </trt:GetProfilesResponse></env:Body>
+</env:Envelope>"""
+
+
+def _stream_uri_response(uri: str) -> bytes:
+    return (
+        '<?xml version="1.0"?>'
+        '<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"'
+        ' xmlns:trt="http://www.onvif.org/ver10/media/wsdl">'
+        f"<env:Body><trt:GetStreamUriResponse><trt:MediaUri><trt:Uri>{uri}</trt:Uri>"
+        "</trt:MediaUri></trt:GetStreamUriResponse></env:Body></env:Envelope>"
+    ).encode("utf-8")
+
 
 class OnvifPtzClientTests(unittest.TestCase):
     def test_discover_ptz_service_finds_and_sanitizes_xaddr(self) -> None:
-        with patch.object(onvif_client.urllib.request, "urlopen", return_value=FakeResponse(PTZ_SERVICES)):
+        def respond(request, timeout):
+            body = request.data.decode("utf-8")
+            return FakeResponse(PTZ_SERVICES if "GetServices" in body else PTZ_CONFIGURATIONS)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
             ptz_url = onvif_client.discover_ptz_service(
                 "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
             )
@@ -408,12 +438,32 @@ class OnvifPtzClientTests(unittest.TestCase):
         self.assertEqual(ptz_url, "http://192.168.10.20:2020/onvif/ptz_service")
 
     def test_discover_ptz_service_falls_back_to_guessed_path_without_declared_service(self) -> None:
-        with patch.object(onvif_client.urllib.request, "urlopen", return_value=FakeResponse(SERVICES)):
+        def respond(request, timeout):
+            body = request.data.decode("utf-8")
+            return FakeResponse(SERVICES if "GetServices" in body else PTZ_CONFIGURATIONS)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
             ptz_url = onvif_client.discover_ptz_service(
                 "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
             )
 
         self.assertEqual(ptz_url, "http://192.168.10.20:2020/onvif/ptz_service")
+
+    def test_discover_ptz_service_rejects_a_response_that_is_not_a_configurations_response(self) -> None:
+        # A candidate URL that happens to answer with some other valid,
+        # fault-free SOAP response (e.g. a reused device-service endpoint)
+        # must not be mistaken for the real PTZ service.
+        def respond(request, timeout):
+            body = request.data.decode("utf-8")
+            return FakeResponse(PTZ_SERVICES if "GetServices" in body else SERVICES)
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            with self.assertRaises(onvif_client.OnvifInspectionError) as raised:
+                onvif_client.discover_ptz_service(
+                    "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
+                )
+
+        self.assertEqual(raised.exception.code, "onvif_error")
 
     def test_discover_ptz_service_returns_none_when_get_services_itself_fails(self) -> None:
         with patch.object(
@@ -550,6 +600,54 @@ class OnvifPtzClientTests(unittest.TestCase):
             )
 
         self.assertEqual(profile_token, "profile_sub")
+
+    def test_select_ptz_profile_disambiguates_by_stream_uri_when_multiple_links_exist(self) -> None:
+        # Two imported channels on the same physical device: neither's
+        # synthetic "import-..." token matches a real ONVIF profile, so this
+        # must match by the adopted stream's own URI instead of guessing.
+        def respond(request, timeout):
+            body = request.data.decode("utf-8")
+            if "GetServices" in body:
+                return FakeResponse(SERVICES)
+            if "GetProfiles" in body:
+                return FakeResponse(PROFILES_TWO_PTZ_LINKS)
+            if "profile_a" in body:
+                return FakeResponse(_stream_uri_response("rtsp://192.168.10.20:554/ch1"))
+            return FakeResponse(_stream_uri_response("rtsp://192.168.10.20:554/ch2"))
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            profile_token = onvif_client.select_ptz_profile(
+                "http://192.168.10.20:2020/onvif/device_service",
+                "192.168.10.20",
+                "import-abc123",
+                preferred_uri="rtsp://192.168.10.20:554/ch2",
+            )
+
+        self.assertEqual(profile_token, "profile_b")
+
+    def test_select_ptz_profile_raises_when_ambiguous_and_unmatched(self) -> None:
+        # Same shared-device scenario, but the stored URI doesn't match any
+        # of the device's PTZ-capable profiles — refuse rather than guess,
+        # since sending Move/Stop to the wrong channel's actuator is worse
+        # than refusing to move it.
+        def respond(request, timeout):
+            body = request.data.decode("utf-8")
+            if "GetServices" in body:
+                return FakeResponse(SERVICES)
+            if "GetProfiles" in body:
+                return FakeResponse(PROFILES_TWO_PTZ_LINKS)
+            return FakeResponse(_stream_uri_response("rtsp://192.168.10.20:554/unrelated"))
+
+        with patch.object(onvif_client.urllib.request, "urlopen", side_effect=respond):
+            with self.assertRaises(onvif_client.OnvifInspectionError) as raised:
+                onvif_client.select_ptz_profile(
+                    "http://192.168.10.20:2020/onvif/device_service",
+                    "192.168.10.20",
+                    "import-abc123",
+                    preferred_uri="rtsp://192.168.10.20:554/ch2",
+                )
+
+        self.assertEqual(raised.exception.code, "ambiguous_profile")
 
     def test_continuous_move_without_timeout_omits_timeout_element(self) -> None:
         requests = []
