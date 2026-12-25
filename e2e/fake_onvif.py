@@ -39,7 +39,7 @@ PTZ_PATH = "/onvif/ptz_service"
 PTZ_ENABLED = os.environ.get("ONVIF_PTZ") == "1"
 PTZ_SERVICE = (
     f'<tds:Service><tds:Namespace>{PTZ}</tds:Namespace>'
-    f'<tds:XAddr>http://{ADDRESS}:8080{PTZ_PATH}</tds:XAddr></tds:Service>'
+    f'<tds:XAddr>http://{ADDRESS}:8080/onvif/advertised_ptz</tds:XAddr></tds:Service>'
     if PTZ_ENABLED else ""
 )
 PTZ_LINK = '<tt:PTZConfiguration token="head"/>' if PTZ_ENABLED else ""
@@ -174,6 +174,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (ValueError, KeyError, ET.ParseError):
                 self.send_error(400)
                 return
+        elif PTZ_ENABLED and self.path == "/onvif/advertised_ptz":
+            # A broken advertised URL answers with HTTP 200 and unrelated SOAP.
+            # Only the guessed PTZ_PATH can control the motor.
+            response = SERVICES
         elif b"GetServices" in payload:
             response = SERVICES
         elif b"GetProfiles" in payload:

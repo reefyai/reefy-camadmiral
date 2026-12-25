@@ -483,7 +483,7 @@ def discover_ptz_service(
         if not safe_url:
             continue
         try:
-            _soap_post(
+            response = _soap_post(
                 safe_url,
                 f"{PTZ_NAMESPACE}/GetConfigurations",
                 "<tptz:GetConfigurations/>",
@@ -495,6 +495,11 @@ def discover_ptz_service(
             if exc.code == "credentials_required":
                 raise
             last_error = exc
+            continue
+        body = response.find(f"{{{SOAP_NAMESPACE}}}Body")
+        if (response.tag != f"{{{SOAP_NAMESPACE}}}Envelope" or body is None or len(body) != 1
+                or body[0].tag != f"{{{PTZ_NAMESPACE}}}GetConfigurationsResponse"):
+            last_error = OnvifInspectionError("ptz_unavailable", "Unexpected PTZ configuration response")
             continue
         return safe_url
     if last_error:

@@ -400,7 +400,10 @@ PROFILES_WITH_PTZ_LINK = b"""<?xml version="1.0"?>
 
 class OnvifPtzClientTests(unittest.TestCase):
     def test_discover_ptz_service_finds_and_sanitizes_xaddr(self) -> None:
-        with patch.object(onvif_client.urllib.request, "urlopen", return_value=FakeResponse(PTZ_SERVICES)):
+        with patch.object(
+            onvif_client.urllib.request, "urlopen",
+            side_effect=[FakeResponse(PTZ_SERVICES), FakeResponse(PTZ_CONFIGURATIONS)],
+        ):
             ptz_url = onvif_client.discover_ptz_service(
                 "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
             )
@@ -408,7 +411,10 @@ class OnvifPtzClientTests(unittest.TestCase):
         self.assertEqual(ptz_url, "http://192.168.10.20:2020/onvif/ptz_service")
 
     def test_discover_ptz_service_falls_back_to_guessed_path_without_declared_service(self) -> None:
-        with patch.object(onvif_client.urllib.request, "urlopen", return_value=FakeResponse(SERVICES)):
+        with patch.object(
+            onvif_client.urllib.request, "urlopen",
+            side_effect=[FakeResponse(SERVICES), FakeResponse(PTZ_CONFIGURATIONS)],
+        ):
             ptz_url = onvif_client.discover_ptz_service(
                 "http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"
             )
@@ -490,6 +496,27 @@ class OnvifPtzClientTests(unittest.TestCase):
 
         self.assertEqual(ptz_url, "http://192.168.10.20:2020/onvif/PTZ")
         self.assertIn("http://192.168.10.20:2020/onvif/ptz_service", calls)
+
+    def test_ptz_discovery_skips_non_ptz_success_responses(self) -> None:
+        for invalid in (
+            SERVICES, PTZ_EMPTY_OK,
+            PTZ_CONFIGURATIONS.replace(b"ver20/ptz/wsdl", b"ver10/media/wsdl"),
+            PTZ_CONFIGURATIONS.replace(b"s:Body", b"s:Header"),
+        ):
+            with self.subTest(invalid=invalid), patch.object(
+                onvif_client.urllib.request, "urlopen",
+                side_effect=[FakeResponse(PTZ_SERVICES), FakeResponse(invalid), FakeResponse(PTZ_CONFIGURATIONS)],
+            ):
+                self.assertEqual(
+                    onvif_client.discover_ptz_service("http://192.168.10.20:2020/onvif/device_service", "192.168.10.20"),
+                    "http://192.168.10.20:2020/onvif/PTZ",
+                )
+
+    def test_ptz_discovery_rejects_only_unrelated_xml(self) -> None:
+        with patch.object(onvif_client.urllib.request, "urlopen", return_value=FakeResponse(SERVICES)):
+            with self.assertRaises(onvif_client.OnvifInspectionError) as error:
+                onvif_client.discover_ptz_service("http://192.168.10.20/onvif/device_service", "192.168.10.20")
+            self.assertEqual(error.exception.code, "ptz_unavailable")
 
     def test_discover_ptz_service_raises_when_every_candidate_fails(self) -> None:
         def respond(request, timeout):
