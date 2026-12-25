@@ -79,9 +79,11 @@ other consumers.
 
 ## Live view
 
-Open a camera from the dashboard to watch its existing stream without opening another
-connection to the camera. **Live view supports pan, tilt and zoom (PTZ)** on compatible
-ONVIF cameras.
+Open a camera's live view directly from the dashboard to confirm its framing without leaving
+CamAdmiral. The browser consumes CamAdmiral's managed downstream instead of opening another
+connection to the camera.
+
+Live view supports pan, tilt and zoom (PTZ) on compatible ONVIF cameras.
 
 ![Desktop Live view with direction arrows, Stop, Zoom and preset controls over a simulated front entrance feed](docs/images/camadmiral-live-view.png)
 
