@@ -353,6 +353,8 @@ HELPER
         self.assertNotIn('playsinline controls', self.html)
         self.assertIn('id="live-fullscreen"', self.html)
         self.assertIn("frame.requestFullscreen()", self.html)
+        self.assertNotIn('id="ptz-toggle"', self.html)
+        self.assertIn('</div>\n        <div class="ptz-console"', self.html)
 
     def test_camera_details_are_grouped_into_compact_sections(self) -> None:
         self.assertIn("addCameraManagement(summary, device, adoption)", self.html)
@@ -567,10 +569,7 @@ class PtzConsoleUiTests(unittest.TestCase):
             self.skipTest("Node.js is not installed")
         completed = subprocess.run(
             [node, "-"],
-            input=script.replace(
-                "HELPER",
-                "const ptzToggle = {setAttribute(k,v){this[k]=v;}};\n" + self.helper,
-            ),
+            input=script.replace("HELPER", self.helper),
             text=True,
             capture_output=True,
         )
@@ -806,7 +805,7 @@ CONTROLS
 })().catch(error => {console.error(error); process.exitCode=1;});
 """.replace("CONTROLS", self.html[start:stop]))
 
-    def test_overlay_preference_is_per_camera_and_survives_recovery(self) -> None:
+    def test_ptz_toolbar_ignores_old_visibility_preference_and_stops_for_fullscreen(self) -> None:
         start = self.html.index("    function ptzAddOption")
         stop = self.html.index("    ptzSave.addEventListener", start)
         self._run("""
@@ -828,41 +827,27 @@ const fetch = async (url, options) => {
 HELPER
 CONTROLS
 (async () => {
+  hints.set("camadmiral.ptz.one.collapsed","true");
   await ptzCheckAndShow("one");
   assert.equal(ptzConsole.hidden,false);
-  ptzTogglePanel();
-  assert.equal(ptzConsole.hidden,true);
-  assert.equal(ptzToggle.hidden,false);
-  assert.equal(ptzToggle["aria-expanded"],"false");
-  ptzTogglePanel();
   ptzEnqueue("ptz/move", "ptz-move", {});
-  ptzTogglePanel();
-  ptzTogglePanel();
+  ptzStopForFullscreen();
   await ptzRequestChain;
-  assert.deepEqual(commands,["ptz-stop","ptz-stop"]);
-  ptzTogglePanel();
-  await ptzCheckAndShow("two");
-  assert.equal(ptzConsole.hidden,false);
+  assert.deepEqual(commands,["ptz-stop"]);
   result={status:"offline",ptz_available:false};
   await ptzCheckAndShow("one");
-  assert.equal(ptzConsole.hidden,true);
-  assert.equal(ptzToggle.hidden,false);
+  assert.equal(ptzConsole.hidden,false);
   result=good;
   await retry();
-  assert.equal(ptzConsole.hidden,true);
-  ptzTogglePanel();
   assert.equal(zoom.hidden,true);
-  assert.equal(ptzConsole.hidden,false);
-  await ptzCheckAndShow("one");
   assert.equal(ptzConsole.hidden,false);
   result={status:"ptz_unavailable",ptz_available:false};
   await ptzCheckAndShow("fixed");
-  assert.equal(ptzToggle.hidden,true);
+  assert.equal(ptzConsole.hidden,true);
   localStorage.getItem=localStorage.setItem=()=>{throw Error("blocked");};
   result=good;
   await ptzCheckAndShow("private");
-  ptzTogglePanel();
-  assert.equal(ptzConsole.hidden,true);
+  assert.equal(ptzConsole.hidden,false);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """.replace("CONTROLS", self.html[start:stop]))
 

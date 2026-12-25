@@ -83,9 +83,9 @@ Open a camera's live view directly from the dashboard to confirm its framing wit
 CamAdmiral. The browser consumes CamAdmiral's managed downstream instead of opening another
 connection to the camera.
 
-On cameras with PTZ support, select **PTZ** beside the fullscreen button to hide
-or show the controls. Hiding the panel sends a Stop command. The controls are
-visible by default and the browser remembers your choice for each camera.
+On cameras with PTZ support, controls appear below the video. Entering
+fullscreen stops camera movement and hides the controls. Use **Exit fullscreen**
+or Escape to return to the video and controls.
 
 ![CamAdmiral live camera view](docs/images/camadmiral-live-view.png)
 
