@@ -22,6 +22,9 @@ as Frigate.
 
 ## Discover and adopt cameras
 
+See [Camera compatibility](docs/camera-compatibility.md) for tested models, setup steps,
+ONVIF discovery issues and PTZ limitations.
+
 CamAdmiral scans the local network for ONVIF and RTSP cameras. It includes an embedded,
 independently maintained compatibility database of RTSP URL paths sourced from public
 first-party vendor documentation. This lets CamAdmiral automatically try a bounded set of
@@ -80,7 +83,9 @@ Open a camera's live view directly from the dashboard to confirm its framing wit
 CamAdmiral. The browser consumes CamAdmiral's managed downstream instead of opening another
 connection to the camera.
 
-![CamAdmiral live camera view](docs/images/camadmiral-live-view.png)
+Live view supports pan, tilt and zoom (PTZ) on compatible ONVIF cameras.
+
+![Desktop Live view with direction arrows, Stop, Zoom and preset controls over a simulated front entrance feed](docs/images/camadmiral-live-view.png)
 
 ## Stable downstream streams
 
