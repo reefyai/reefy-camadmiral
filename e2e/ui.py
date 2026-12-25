@@ -272,7 +272,68 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
             or recovered["events"].count("GetPresets") <= moving["events"].count("GetPresets")):
         raise UiScenarioFailure(f"Unexpected replay or missing discovery: {recovered}")
     hold("Down", [0, -0.5, 0])
+
+    # Activate the toggle with the keyboard while the pointer stays held.
+    # A pointer release must not be what stops the motor.
+    toggle = page.locator("#ptz-toggle")
+    expect(toggle).to_be_visible()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(toggle).to_have_accessible_name("Hide PTZ controls")
+    fullscreen = page.locator("#live-fullscreen")
+    expect(fullscreen).to_be_visible()
+    if toggle.bounding_box()["x"] + toggle.bounding_box()["width"] > fullscreen.bounding_box()["x"]:
+        raise UiScenarioFailure("PTZ toggle overlaps fullscreen")
+    button("Right").hover()
+    page.mouse.down()
+    try:
+        moving = wait_for("pan before hiding", lambda s: s["velocity"] == [0.5, 0, 0])
+        toggle.press("Enter")
+        expect(panel).to_be_hidden()
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        expect(toggle).to_have_accessible_name("Show PTZ controls")
+        stopped = wait_for("Stop while hidden", lambda s: not any(s["velocity"]) and
+                           s["events"].count("Stop") > moving["events"].count("Stop"))
+        if stopped["events"].count("Timeout") != moving["events"].count("Timeout"):
+            raise UiScenarioFailure("Camera timed out instead of receiving Stop")
+        frame_count = len(frames)
+        wait_for("video while controls hidden", lambda _: len(frames) > frame_count)
+        page.wait_for_timeout(1400)  # Cross the movement renewal interval.
+        if state()["events"].count("ContinuousMove") != stopped["events"].count("ContinuousMove"):
+            raise UiScenarioFailure("Hidden controls renewed camera movement")
+    finally:
+        page.mouse.up()
     page.locator("#live-close").click()
+
+    def presets_response(response):
+        return response.request.method == "GET" and response.url.endswith("/ptz/presets")
+
+    page.reload(wait_until="domcontentloaded")
+    fixed = page.locator("#camera-rows tr.camera-row").filter(has_text="Synthetic open camera")
+    with page.expect_response(presets_response) as fixed_response:
+        fixed.locator(".preview-cell").click()
+    if fixed_response.value.json().get("ptz_available") is not False:
+        raise UiScenarioFailure("Expected a fixed RTSP camera without PTZ")
+    expect(toggle).to_be_hidden()
+    expect(panel).to_be_hidden()
+    page.locator("#live-close").click()
+    with page.expect_response(presets_response):
+        preview.click()
+    expect(toggle).to_be_visible()
+    expect(select).to_have_value("slot-1")
+    expect(panel).to_be_hidden()
+    toggle.click()
+    expect(panel).to_be_visible()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(select.locator("option")).to_have_text([name])
+    hold("Left", [-0.5, 0, 0])
+    if state()["presets"] != expected:
+        raise UiScenarioFailure("Toggling the PTZ overlay changed saved presets")
+    page.locator("#live-close").click()
+    preview.click()
+    expect(panel).to_be_visible()
+    expect(button("Zoom in")).to_be_enabled()
+    page.locator("#live-close").click()
+    print("PTZ overlay E2E passed", json.dumps({"stop": True, "persistent": True, "fixed_hidden": True}), flush=True)
     page.remove_listener("websocket", record_live)
     print("ONVIF PTZ browser E2E passed", len(frames), "frames", json.dumps(state(), sort_keys=True), flush=True)
 
@@ -465,6 +526,20 @@ def assert_mobile_camera_actions(page: Page) -> None:
         expect(up).to_be_enabled(timeout=10000)
         expect(panel.locator("#ptz-preset-select")).to_have_value("1")
         expect(panel.locator(".ptz-zoom")).to_be_hidden()
+        # Give two camera rows PTZ capability and check independent preferences.
+        toggle = page.locator("#ptz-toggle")
+        toggle.click()
+        expect(panel).to_be_hidden()
+        page.locator("#live-close").click()
+        page.locator("#camera-rows .preview-cell").nth(1).click()
+        expect(up).to_be_enabled()
+        expect(panel).to_be_visible()
+        page.locator("#live-close").click()
+        preview.click()
+        expect(panel.locator("#ptz-preset-select")).to_have_value("1")
+        expect(panel).to_be_hidden()
+        toggle.click()
+        expect(panel).to_be_visible()
         if "write" in ptz_calls or ptz_calls.count("list") < 3:
             raise UiScenarioFailure("Unexpected PTZ requests during offline recovery")
         page.locator("#live-close").click()

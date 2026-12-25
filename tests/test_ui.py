@@ -567,7 +567,10 @@ class PtzConsoleUiTests(unittest.TestCase):
             self.skipTest("Node.js is not installed")
         completed = subprocess.run(
             [node, "-"],
-            input=script.replace("HELPER", self.helper),
+            input=script.replace(
+                "HELPER",
+                "const ptzToggle = {setAttribute(k,v){this[k]=v;}};\n" + self.helper,
+            ),
             text=True,
             capture_output=True,
         )
@@ -801,6 +804,66 @@ CONTROLS
   assert.equal(ptzConsole.hidden,true);
   assert(!timer);
 })().catch(error => {console.error(error); process.exitCode=1;});
+""".replace("CONTROLS", self.html[start:stop]))
+
+    def test_overlay_preference_is_per_camera_and_survives_recovery(self) -> None:
+        start = self.html.index("    function ptzAddOption")
+        stop = self.html.index("    ptzSave.addEventListener", start)
+        self._run("""
+const assert = require("node:assert/strict");
+const zoom = {}, ptzSubmit = {}, ptzSave = {}, ptzName = {}, ptzFeedback = {}, ptzPresetGo = {};
+const ptzConsole = {querySelector: () => zoom, querySelectorAll: () => []};
+const ptzPresetSelect = {options: [], parentElement: {}};
+const hints = new Map();
+const localStorage = {getItem:k=>hints.get(k),setItem:(k,v)=>hints.set(k,v)};
+let retry;
+const window = {setTimeout(fn) {retry=fn; return 1;}, clearTimeout() {retry=null;}};
+const good = {status:"ok", ptz_available:true, continuous_zoom:false, max_presets:8};
+let result=good;
+const commands = [];
+const fetch = async (url, options) => {
+  if (options?.method) commands.push(options.headers["X-CamAdmiral-Action"]);
+  return {ok:true, json:async()=>result};
+};
+HELPER
+CONTROLS
+(async () => {
+  await ptzCheckAndShow("one");
+  assert.equal(ptzConsole.hidden,false);
+  ptzTogglePanel();
+  assert.equal(ptzConsole.hidden,true);
+  assert.equal(ptzToggle.hidden,false);
+  assert.equal(ptzToggle["aria-expanded"],"false");
+  ptzTogglePanel();
+  ptzEnqueue("ptz/move", "ptz-move", {});
+  ptzTogglePanel();
+  ptzTogglePanel();
+  await ptzRequestChain;
+  assert.deepEqual(commands,["ptz-stop","ptz-stop"]);
+  ptzTogglePanel();
+  await ptzCheckAndShow("two");
+  assert.equal(ptzConsole.hidden,false);
+  result={status:"offline",ptz_available:false};
+  await ptzCheckAndShow("one");
+  assert.equal(ptzConsole.hidden,true);
+  assert.equal(ptzToggle.hidden,false);
+  result=good;
+  await retry();
+  assert.equal(ptzConsole.hidden,true);
+  ptzTogglePanel();
+  assert.equal(zoom.hidden,true);
+  assert.equal(ptzConsole.hidden,false);
+  await ptzCheckAndShow("one");
+  assert.equal(ptzConsole.hidden,false);
+  result={status:"ptz_unavailable",ptz_available:false};
+  await ptzCheckAndShow("fixed");
+  assert.equal(ptzToggle.hidden,true);
+  localStorage.getItem=localStorage.setItem=()=>{throw Error("blocked");};
+  result=good;
+  await ptzCheckAndShow("private");
+  ptzTogglePanel();
+  assert.equal(ptzConsole.hidden,true);
+})().catch(error=>{console.error(error);process.exitCode=1;});
 """.replace("CONTROLS", self.html[start:stop]))
 
     def test_move_includes_camera_side_timeout_and_renews_while_held(self) -> None:
