@@ -14,8 +14,6 @@ as Frigate.
 - **Shared camera connections.** CamAdmiral shares one upstream connection per camera
   stream across all consumers, reducing load on slow links such as Wi-Fi and on cameras
   with limited client capacity.
-- **[PTZ in Live view](#live-view).** Pan, tilt, zoom and return to saved positions on
-  compatible ONVIF cameras directly from the dashboard.
 - **Health monitoring and alerts.** CamAdmiral monitors video availability, retains an
   availability history, and sends Telegram notifications when a camera goes offline or
   recovers.
