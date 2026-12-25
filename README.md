@@ -14,6 +14,8 @@ as Frigate.
 - **Shared camera connections.** CamAdmiral shares one upstream connection per camera
   stream across all consumers, reducing load on slow links such as Wi-Fi and on cameras
   with limited client capacity.
+- **[PTZ in Live view](#live-view).** Pan, tilt, zoom and return to saved positions on
+  compatible ONVIF cameras directly from the dashboard.
 - **Health monitoring and alerts.** CamAdmiral monitors video availability, retains an
   availability history, and sends Telegram notifications when a camera goes offline or
   recovers.
@@ -79,16 +81,22 @@ other consumers.
 
 ## Live view
 
-Open a camera's live view directly from the dashboard to confirm its framing without leaving
-CamAdmiral. The browser consumes CamAdmiral's managed downstream instead of opening another
-connection to the camera.
+Open a camera from the dashboard to watch its existing stream without opening another
+connection to the camera. **Live view supports pan, tilt and zoom (PTZ)** on compatible
+ONVIF cameras.
 
-On cameras with PTZ support, controls appear over the lower-left corner of
-the video on desktop and below the video in windows narrower than 960 pixels.
-Entering fullscreen stops camera movement and hides the controls. Use
-**Exit fullscreen** or Escape to return to the video and controls.
+- **Pan and tilt.** Hold an arrow to move the camera. Release to stop, or press the red square.
+- **Zoom.** Hold **+** or **−** to zoom in or out. CamAdmiral hides these buttons when the
+  camera reports no continuous zoom support over ONVIF. Zoom in the vendor's app alone
+  doesn't guarantee [ONVIF zoom support](docs/camera-compatibility.md).
+- **Presets.** If the camera has a free preset slot, enter a name and choose **Save** to
+  store the current position on the camera. Select a saved position and choose **Go** to
+  return to it.
 
-![CamAdmiral live camera view](docs/images/camadmiral-live-view.png)
+Controls overlay the lower-left corner of the video on desktop and sit below it in windows
+narrower than 960 pixels. Entering fullscreen stops camera movement and hides the controls.
+
+![Desktop Live view with direction arrows, Stop, Zoom and preset controls over a simulated front entrance feed](docs/images/camadmiral-live-view.png)
 
 ## Stable downstream streams
 
