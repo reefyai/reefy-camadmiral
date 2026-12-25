@@ -206,22 +206,37 @@ def discovery_responder(stop: threading.Event) -> None:
         f'<d:Scopes>onvif://www.onvif.org/name/{urllib.parse.quote(CAMERA_NAME)} onvif://www.onvif.org/hardware/LabCam</d:Scopes>'
         f'<d:XAddrs>{DEVICE_URL}</d:XAddrs></d:ProbeMatch></d:ProbeMatches>',
     )
+    typed_only = os.environ.get("ONVIF_TYPED_UNICAST_ONLY") == "1"
+    fault = envelope(
+        'xmlns:ter="http://www.onvif.org/ver10/error"',
+        '<s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode>'
+        '<s:Value>ter:InvalidArgVal</s:Value></s:Subcode></s:Code>'
+        '<s:Reason><s:Text xml:lang="en">Missing device type</s:Text></s:Reason></s:Fault>',
+    )
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("0.0.0.0", 3702))
-        # Real ONVIF cameras join the WS-Discovery group; without membership the
-        # kernel drops multicast probes and only unicast probes are answered.
-        server.setsockopt(
-            socket.IPPROTO_IP,
-            socket.IP_ADD_MEMBERSHIP,
-            socket.inet_aton(ONVIF_MULTICAST_GROUP) + socket.inet_aton(ADDRESS),
-        )
+        # Bind only the unicast address to simulate unavailable multicast.
+        server.bind((ADDRESS if typed_only else "0.0.0.0", 3702))
+        if not typed_only:
+            server.setsockopt(
+                socket.IPPROTO_IP,
+                socket.IP_ADD_MEMBERSHIP,
+                socket.inet_aton(ONVIF_MULTICAST_GROUP) + socket.inet_aton(ADDRESS),
+            )
         server.settimeout(0.5)
         while not stop.is_set():
             try:
                 _request, sender = server.recvfrom(65535)
             except socket.timeout:
                 continue
+            if typed_only:
+                try:
+                    types = ET.fromstring(_request).findtext(".//{*}Probe/{*}Types", "").split()
+                except ET.ParseError:
+                    continue
+                if not {"dn:NetworkVideoTransmitter", "tds:Device"}.intersection(types):
+                    server.sendto(fault, sender)
+                    continue
             server.sendto(response, sender)
 
 
