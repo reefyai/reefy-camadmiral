@@ -273,26 +273,32 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
         raise UiScenarioFailure(f"Unexpected replay or missing discovery: {recovered}")
     hold("Down", [0, -0.5, 0])
 
-    def assert_toolbar():
+    def assert_toolbar(overlay=False):
         expect(panel).to_be_visible()
         expect(page.locator("#ptz-toggle")).to_have_count(0)
-        layout = panel.evaluate("""controls => {
+        layout = panel.evaluate("""(controls, overlay) => {
             const frame = document.querySelector('.live-frame');
             const area = frame.getBoundingClientRect();
             const box = controls.getBoundingClientRect();
             const body = controls.parentElement;
+            const fullscreen = document.querySelector('#live-fullscreen').getBoundingClientRect();
             return {
-                below: box.top >= area.bottom && !frame.contains(controls),
+                placement: overlay
+                    ? box.left >= area.left && box.left - area.left < 24 &&
+                      box.top >= area.top && box.right < area.right &&
+                      box.bottom <= area.bottom && area.bottom - box.bottom < 24
+                    : box.top >= area.bottom,
+                clear: !frame.contains(controls) && (box.top >= fullscreen.bottom || box.right <= fullscreen.left),
                 fits: body.scrollWidth <= body.clientWidth && controls.scrollWidth <= controls.clientWidth,
                 inside: [...controls.querySelectorAll('button, select, input')].every(input => {
                     const rect = input.getBoundingClientRect();
-                    return !rect.width || (rect.top >= area.bottom &&
+                    return !rect.width || (rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1 &&
                         rect.left >= box.left - 1 && rect.right <= box.right + 1);
                 }),
             };
-        }""")
+        }""", overlay)
         if not all(layout.values()):
-            raise UiScenarioFailure(f"PTZ toolbar layout failed: {layout}")
+            raise UiScenarioFailure(f"PTZ layout failed at {page.viewport_size}: {layout}")
 
     assert_toolbar()
     fullscreen = page.locator("#live-fullscreen")
@@ -343,15 +349,20 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
     expect(select).to_have_value("slot-1")
     assert_toolbar()
     original_viewport = page.viewport_size
-    page.set_viewport_size({"width": 1280, "height": 850})
+    page.set_viewport_size({"width": 844, "height": 390})
     assert_toolbar()
+    page.set_viewport_size({"width": 1280, "height": 850})
+    assert_toolbar(overlay=True)
+    expect(select).to_have_value("slot-1")
+    hold("Right", [0.5, 0, 0])
     fullscreen.click()
     expect(panel).to_be_hidden()
     expect(fullscreen).to_have_accessible_name("Exit fullscreen")
     fullscreen.click()
     expect(fullscreen).to_have_accessible_name("Open fullscreen")
-    assert_toolbar()
+    assert_toolbar(overlay=True)
     page.set_viewport_size(original_viewport)
+    assert_toolbar()
     expect(select.locator("option")).to_have_text([name])
     hold("Left", [-0.5, 0, 0])
     if state()["presets"] != expected:
@@ -361,7 +372,7 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
     expect(panel).to_be_visible()
     expect(button("Zoom in")).to_be_enabled()
     page.locator("#live-close").click()
-    print("PTZ toolbar E2E passed", json.dumps({"below_video": True, "fullscreen_stop": True, "fixed_hidden": True}), flush=True)
+    print("PTZ toolbar E2E passed", json.dumps({"mobile_below": True, "desktop_overlay": True, "fullscreen_stop": True, "fixed_hidden": True}), flush=True)
     page.remove_listener("websocket", record_live)
     print("ONVIF PTZ browser E2E passed", len(frames), "frames", json.dumps(state(), sort_keys=True), flush=True)
 

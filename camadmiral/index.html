@@ -565,8 +565,10 @@
     .confirm-message { color: #a9bac6; font-size: 13px; line-height: 1.55; }
     .confirm-modal { z-index: 120; }
     .live-dialog .modal-body { padding: 12px; }
-    .live-modal:not(.video-only) .live-dialog:has(.ptz-console:not([hidden])) .live-frame {
-      max-height: max(180px, calc(100dvh - 300px));
+    @media (width < 960px) {
+      .live-modal:not(.video-only) .live-dialog:has(.ptz-console:not([hidden])) .live-frame {
+        max-height: max(180px, calc(100dvh - 300px));
+      }
     }
     .live-frame {
       position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden;
@@ -624,6 +626,30 @@
     }
     .ptz-presets button { cursor: pointer; font-weight: 600; color: #99f6e4; background: #103338; }
     .ptz-presets button:hover { background: rgba(45, 212, 191, .25); }
+    /* Share a grid cell on wide screens. The controls stay outside the fullscreen element. */
+    @media (min-width: 960px) {
+      .live-modal:not(.video-only) .live-dialog .modal-body {
+        display: grid; grid-template-columns: minmax(0, 1fr);
+      }
+      .live-modal:not(.video-only) .live-frame {
+        grid-area: 1 / 1; max-height: max(240px, calc(100dvh - 134px));
+      }
+      .ptz-console {
+        --ptz-size: 32px;
+        display: grid; grid-template-columns: auto auto; grid-area: 1 / 1;
+        place-self: end start; z-index: 2;
+        width: fit-content; margin: 12px; padding: 10px; gap: 8px 14px;
+        border: 1px solid rgba(226, 232, 240, .25); border-radius: 12px;
+        background: rgba(3, 10, 18, .8); backdrop-filter: blur(6px);
+        box-shadow: 0 3px 14px rgba(0, 0, 0, .22);
+      }
+      .ptz-pad { gap: 4px; }
+      .ptz-tools { width: 176px; gap: 6px; }
+      .ptz-zoom, .ptz-positions { width: 100%; gap: 6px; }
+      .ptz-presets { grid-template-columns: minmax(0, 1fr) 48px; }
+      .ptz-presets select, .ptz-presets input, .ptz-presets button { font-size: 13px; padding: 0 5px; }
+      #ptz-feedback { grid-column: 1 / -1; contain: inline-size; font-size: 12px; }
+    }
     @media (max-width: 680px) {
       .ptz-console { --ptz-size: clamp(36px, 11vw, 44px); gap: 10px; }
       .ptz-tools { flex: 1 1 128px; min-width: 0; max-width: 268px; gap: 6px; }
