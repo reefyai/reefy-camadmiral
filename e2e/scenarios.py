@@ -1239,7 +1239,14 @@ def multi_subnet_discovery() -> None:
     if (service.get("endpoint_reference") != ONVIF_ENDPOINT
             or "http://172.30.0.13:8080/onvif/device_service" not in service.get("service_urls", [])):
         raise ScenarioFailure("Full scan missed typed-only ONVIF service on verified RTSP camera")
-    print("typed-unicast discovery passed", json.dumps({"onvif": True, "rtsp": True, "rtsp_only_preserved": True}))
+    inspected = request_json(
+        f'/internal/discovery/{matches[0]["candidate_uuid"]}/inspect',
+        method="POST", headers={"X-CamAdmiral-Action": "inspect"},
+    )
+    profiles = {profile["token"]: profile["uri"] for profile in inspected.get("profiles", [])}
+    if profiles != {"main": "rtsp://172.30.0.13:8554/main", "sub": "rtsp://172.30.0.13:8554/sub"}:
+        raise ScenarioFailure("ONVIF inspection did not resolve both streams after a full scan")
+    print("typed-unicast discovery passed", json.dumps({"profiles": sorted(profiles), "rtsp_only_preserved": True}))
     if scanned.get("network", {}).get("subnet") != "172.30.0.0/24":
         raise ScenarioFailure("Full discovery did not preserve the default LAN as primary")
     raw_log = "\n".join(str(line) for line in scanned.get("raw_log", []))

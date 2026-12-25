@@ -788,3 +788,18 @@ checks camera-side motion expiry and a failed discovery retry, then requires
 automatic recovery and a new successful movement. The gate log records
 `ONVIF PTZ browser E2E passed` with the synthetic camera event trace.
 Position is simulated numerically. The video pixels do not move.
+
+### Typed ONVIF discovery
+
+Run `python3 e2e/run.py` in the standard Docker lab. The multi-subnet
+scenario includes a camera that receives only unicast, faults on generic
+probes and answers typed probes. The full scan must produce one camera,
+preserve its RTSP service and resolve both media profiles through ONVIF.
+A separate RTSP-only camera must stay RTSP-only.
+
+The [baseline run](https://github.com/reefyai/reefy-camadmiral/actions/runs/51706197410)
+on `91623dc2dfa84bb27f332a2622c9f31249e0b5ed` reproduced the missing
+service with the application code from `2966e228d8b2e7995b2daa2e668ec4a38ca0abd9`.
+Look for `typed-unicast discovery passed` and the JSON profile list in
+the fixed run. Run `python3 -m unittest tests.test_discovery` for the
+target selection, sender filtering and RTSP preservation cases.
