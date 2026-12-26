@@ -68,11 +68,7 @@ class ReleaseMetadataTests(unittest.TestCase):
                     continue
                 with self.subTest(workflow=workflow, job=job_id):
                     selector = job["runs-on"]
-                    if workflow == 'release-gate.yml' and job_id == 'address-recovery':
-                        self.assertEqual(selector, ['self-hosted', 'Linux', 'X64', 'big-bird'])
-                        self.assertIn('head.repo.full_name == github.repository', job['if'])
-                        continue
-                    if (workflow == 'stalled-snapshot.yml' and job_id == 'stall-recovery') or (workflow == 'release-gate.yml' and job_id == 'frigate-audio'):
+                    if (workflow == 'stalled-snapshot.yml' and job_id == 'stall-recovery') or (workflow == 'release-gate.yml' and job_id in ('frigate-audio', 'address-recovery')):
                         self.assertIn('head.repo.full_name == github.repository', job['if'])
                         self.assertIsInstance(selector, str)
                         self.assertIn('inputs.github_hosted', selector)

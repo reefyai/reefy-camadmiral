@@ -565,6 +565,11 @@
     .confirm-message { color: #a9bac6; font-size: 13px; line-height: 1.55; }
     .confirm-modal { z-index: 120; }
     .live-dialog .modal-body { padding: 12px; }
+    @media (width < 960px) {
+      .live-modal:not(.video-only) .live-dialog:has(.ptz-console:not([hidden])) .live-frame {
+        max-height: max(180px, calc(100dvh - 300px));
+      }
+    }
     .live-frame {
       position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden;
       border: 1px solid rgba(148, 163, 184, .14); border-radius: 10px; background: #000;
@@ -577,11 +582,82 @@
       color: #e2e8f0; cursor: pointer; font-size: 18px; line-height: 1;
     }
     .live-fullscreen:hover { background: rgba(15, 30, 45, .9); }
+    .live-modal.video-only { padding: 0; background: #000; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+    .live-modal.video-only .live-dialog, .live-modal.video-only .modal-body,
+    .live-modal.video-only .live-frame {
+      width: 100%; height: 100%; max-height: none; padding: 0; border: 0; border-radius: 0;
+      aspect-ratio: auto; overflow: hidden;
+    }
+    .live-modal.video-only .modal-header, .live-modal.video-only .ptz-console { display: none; }
     .live-status {
       position: absolute; inset: 0; display: grid; place-items: center; padding: 18px;
       background: rgba(0, 0, 0, .34); color: #a9bac6; font-size: 13px; text-align: center;
     }
     .live-status.error { color: #fcd34d; }
+    .ptz-console {
+      --ptz-size: 40px;
+      display: flex; justify-content: center; align-items: center; flex-wrap: wrap;
+      gap: 12px 28px; padding: 14px 0 2px;
+    }
+    .ptz-pad {
+      display: grid; grid-template-columns: repeat(3, var(--ptz-size));
+      grid-template-rows: repeat(3, var(--ptz-size)); gap: 5px;
+    }
+    .ptz-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 28px; }
+    .ptz-tools:has(> .ptz-zoom[hidden]):has(.ptz-presets[hidden] + .ptz-presets[hidden]) { display: none; }
+    .ptz-positions { display: grid; gap: 8px; width: 252px; }
+    .ptz-positions:has(.ptz-presets[hidden] + .ptz-presets[hidden]) { display: none; }
+    .ptz-pad button, .ptz-zoom button {
+      border: 1px solid rgba(226, 232, 240, .3); border-radius: 6px; background: rgba(15, 30, 45, .85);
+      color: #e2e8f0; cursor: pointer; font-size: 15px; line-height: 1; padding: 0; user-select: none; touch-action: none;
+    }
+    .ptz-console button:disabled { opacity: .55; cursor: default; }
+    .ptz-pad button:hover, .ptz-zoom button:hover { background: rgba(45, 212, 191, .25); }
+    .ptz-pad button.ptz-stop { background: rgba(220, 38, 38, .35); }
+    .ptz-pad button.ptz-stop:hover { background: rgba(220, 38, 38, .55); }
+    .ptz-zoom { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; color: #cbd5e1; }
+    .ptz-zoom button { width: var(--ptz-size); height: var(--ptz-size); font-size: 20px; }
+    .ptz-presets { display: grid; grid-template-columns: minmax(0, 1fr) 62px; gap: 6px; }
+    #ptz-feedback { width: 100%; text-align: center; color: #cbd5e1; font-size: 13px; overflow-wrap: anywhere; }
+    #ptz-feedback:empty { display: none; }
+    .ptz-presets select, .ptz-presets input, .ptz-presets button {
+      min-width: 0; height: var(--ptz-size); border: 1px solid rgba(148, 163, 184, .35);
+      border-radius: 6px; background: #0c1a2a; color: #eef5f8; font-size: 14px; padding: 0 9px;
+    }
+    .ptz-presets button { cursor: pointer; font-weight: 600; color: #99f6e4; background: #103338; }
+    .ptz-presets button:hover { background: rgba(45, 212, 191, .25); }
+    /* Share a grid cell on wide screens. The controls stay outside the fullscreen element. */
+    @media (min-width: 960px) {
+      .live-modal:not(.video-only) .live-dialog .modal-body {
+        display: grid; grid-template-columns: minmax(0, 1fr);
+      }
+      .live-modal:not(.video-only) .live-frame {
+        grid-area: 1 / 1; max-height: max(240px, calc(100dvh - 134px));
+      }
+      .ptz-console {
+        --ptz-size: 32px;
+        display: grid; grid-template-columns: auto auto; grid-area: 1 / 1;
+        place-self: end start; z-index: 2;
+        width: fit-content; margin: 12px; padding: 10px; gap: 8px 14px;
+        border: 1px solid rgba(226, 232, 240, .25); border-radius: 12px;
+        background: rgba(3, 10, 18, .8); backdrop-filter: blur(6px);
+        box-shadow: 0 3px 14px rgba(0, 0, 0, .22);
+      }
+      .ptz-pad { gap: 4px; }
+      .ptz-tools { width: 176px; gap: 6px; }
+      .ptz-zoom, .ptz-positions { width: 100%; gap: 6px; }
+      .ptz-presets { grid-template-columns: minmax(0, 1fr) 48px; }
+      .ptz-presets select, .ptz-presets input, .ptz-presets button { font-size: 13px; padding: 0 5px; }
+      #ptz-feedback { grid-column: 1 / -1; contain: inline-size; font-size: 12px; }
+    }
+    @media (max-width: 680px) {
+      .ptz-console { --ptz-size: clamp(36px, 11vw, 44px); gap: 10px; }
+      .ptz-tools { flex: 1 1 128px; min-width: 0; max-width: 268px; gap: 6px; }
+      .ptz-positions, .ptz-zoom { width: 100%; gap: 6px; }
+      .ptz-presets { grid-template-columns: minmax(0, 1fr) 50px; gap: 4px; }
+      .ptz-presets select, .ptz-presets input { font-size: 16px; padding: 0 4px; }
+      .ptz-presets button { padding: 0 4px; }
+    }
     body.modal-open { overflow: hidden; }
     .setup-form { display: flex; align-items: end; gap: 9px; margin-top: 14px; flex-wrap: wrap; }
     .setup-field { display: grid; gap: 5px; color: #7890a4; font-size: 11px; font-weight: 750; }
@@ -990,10 +1066,41 @@
       </div>
       <div class="modal-body">
         <div class="live-frame">
-        <video id="live-video" aria-label="Live camera view" autoplay muted playsinline></video>
-        <img id="live-fallback" alt="Live camera view" hidden>
-        <div class="live-status" id="live-status">Connecting to camera...</div>
-        <button class="live-fullscreen" id="live-fullscreen" type="button" aria-label="Open fullscreen" title="Open fullscreen">⛶</button>
+          <video id="live-video" aria-label="Live camera view" autoplay muted playsinline></video>
+          <img id="live-fallback" alt="Live camera view" hidden>
+          <div class="live-status" id="live-status">Connecting to camera...</div>
+          <button class="live-fullscreen" id="live-fullscreen" type="button" aria-label="Open fullscreen" title="Open fullscreen">⛶</button>
+        </div>
+        <div class="ptz-console" id="ptz-console" role="group" aria-label="Camera controls" hidden>
+          <div class="ptz-pad" role="group" aria-label="Pan and tilt">
+            <button type="button" data-pan="-1" data-tilt="1" aria-label="Up-left">↖</button>
+            <button type="button" data-pan="0" data-tilt="1" aria-label="Up">↑</button>
+            <button type="button" data-pan="1" data-tilt="1" aria-label="Up-right">↗</button>
+            <button type="button" data-pan="-1" data-tilt="0" aria-label="Left">←</button>
+            <button type="button" class="ptz-stop" data-ptz-stop aria-label="Stop" title="Stop camera movement">⏹</button>
+            <button type="button" data-pan="1" data-tilt="0" aria-label="Right">→</button>
+            <button type="button" data-pan="-1" data-tilt="-1" aria-label="Down-left">↙</button>
+            <button type="button" data-pan="0" data-tilt="-1" aria-label="Down">↓</button>
+            <button type="button" data-pan="1" data-tilt="-1" aria-label="Down-right">↘</button>
+          </div>
+          <div class="ptz-tools">
+            <div class="ptz-zoom" role="group" aria-label="Zoom">
+              <button type="button" data-zoom="-1" aria-label="Zoom out">−</button>
+              <span>Zoom</span>
+              <button type="button" data-zoom="1" aria-label="Zoom in">+</button>
+            </div>
+            <div class="ptz-positions">
+              <div class="ptz-presets" hidden>
+                <select id="ptz-preset-select" aria-label="PTZ preset"></select>
+                <button type="button" id="ptz-preset-go" title="Move to the selected preset">Go</button>
+              </div>
+              <form class="ptz-presets" id="ptz-save" hidden>
+                <input aria-label="New preset name" placeholder="Preset name" maxlength="64" required autocomplete="off">
+                <button type="submit" title="Save current camera position">Save</button>
+              </form>
+            </div>
+          </div>
+          <span id="ptz-feedback" role="status"></span>
         </div>
       </div>
     </section>
@@ -1072,6 +1179,13 @@
     const liveStatus = document.querySelector("#live-status");
     const liveFullscreen = document.querySelector("#live-fullscreen");
     const liveClose = document.querySelector("#live-close");
+    const ptzConsole = document.querySelector("#ptz-console");
+    const ptzPresetSelect = document.querySelector("#ptz-preset-select");
+    const ptzPresetGo = document.querySelector("#ptz-preset-go");
+    const ptzSave = document.querySelector("#ptz-save");
+    const ptzName = ptzSave.querySelector("input");
+    const ptzSubmit = ptzSave.querySelector("button");
+    const ptzFeedback = document.querySelector("#ptz-feedback");
     const appVersion = document.querySelector("#app-version");
     const availabilityTooltip = document.querySelector("#availability-tooltip");
     let busy = false;
@@ -3286,11 +3400,285 @@
     }
 
     function closeLiveView() {
+      if (liveModal.classList.contains("video-only")) exitVideoOnly();
       liveSession += 1;
       destroyLiveTransport();
+      ptzHide();
       liveModal.hidden = true;
       syncModalOpen();
     }
+
+    let ptzCameraUuid = null;
+    let ptzHeld = false;
+    let ptzView = null;
+    let ptzPendingMoves = 0;
+    let ptzRenewGeneration = 0;
+    let ptzRenewTimer = null;
+    let ptzLastVector = {pan: 0, tilt: 0, zoom: 0};
+    // Requests are chained (never fired concurrently) so a Stop issued right
+    // after a Move always reaches the server after that Move's request has
+    // actually gone out — a quick tap can't let Stop overtake Move on the
+    // wire and leave the camera moving after the button was released.
+    let ptzRequestChain = Promise.resolve();
+    const PTZ_RENEW_INTERVAL_MS = 1200; // well inside the server's PTZ_MOVE_TIMEOUT_SECONDS camera-side timeout
+
+    function ptzHide() {
+      if (ptzView) {
+        window.clearTimeout(ptzView.timer);
+        ptzView.controller?.abort();
+        ptzView = null;
+      }
+      ptzStop(); // Stop is always available, including during recovery.
+      ptzCameraUuid = null;
+      ptzConsole.hidden = true;
+      ptzPresetSelect.innerHTML = "";
+    }
+
+    function ptzRequest(cameraUuid, path, actionHeader, body) {
+      const headers = {"X-CamAdmiral-Action": actionHeader};
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      return fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/${path}`, {
+        method: "POST",
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined
+      });
+    }
+
+    function ptzEnqueue(path, actionHeader, body, renewalGeneration) {
+      if (!ptzCameraUuid) return ptzRequestChain;
+      const cameraUuid = ptzCameraUuid;
+      const view = ptzView;
+      const movementEpoch = view?.movementEpoch;
+      ptzRequestChain = ptzRequestChain.then(async () => {
+        // Stop invalidates queued renewals even if another hold has started.
+        // The initial Move and any in-flight request keep their original order.
+        if (renewalGeneration !== undefined && renewalGeneration !== ptzRenewGeneration) return;
+        const stop = path === "ptz/stop";
+        if (!stop && view && (view !== ptzView || !view.ready)) return;
+        // Never replay movement queued before entering fullscreen.
+        if ((path === "ptz/move" || path.endsWith("/goto")) &&
+            movementEpoch !== view?.movementEpoch) return;
+        let response;
+        try {
+          response = await ptzRequest(cameraUuid, path, actionHeader, body);
+        } catch {
+          // A lost response is ambiguous. Only repeat discovery, never the command.
+        }
+        if (view && view === ptzView && view.ready && !response?.ok) {
+          const error = response ? await response.clone().json().catch(() => null) : null;
+          if (!response || response.status >= 500 || error?.status === "offline" ||
+              error?.status === "unreachable" || (!error && response.status === 409)) {
+            ptzReconnect(view);
+          }
+        }
+        return response;
+      });
+      return ptzRequestChain;
+    }
+
+    function ptzSendMove(renew = false) {
+      if ((renew && ptzPendingMoves) || (ptzView && !ptzView.ready)) return;
+      const {pan, tilt, zoom} = ptzLastVector;
+      ptzPendingMoves++;
+      const velocity = {pan: pan * 0.5, tilt: tilt * 0.5, zoom: zoom * 0.5};
+      ptzEnqueue("ptz/move", "ptz-move", velocity, renew ? ptzRenewGeneration : undefined)
+        .finally(() => { ptzPendingMoves--; });
+    }
+
+    function ptzMove(pan, tilt, zoom = 0) {
+      if (!ptzCameraUuid || (ptzView && !ptzView.ready)) return;
+      ptzLastVector = {pan, tilt, zoom};
+      ptzHeld = true;
+      ptzSendMove();
+      if (ptzRenewTimer) window.clearInterval(ptzRenewTimer);
+      // The camera auto-stops PTZ_MOVE_TIMEOUT_SECONDS after our last Move, so
+      // resend it periodically while the button stays held to keep the motion
+      // continuous; this also means a lost renew just lets the camera stop on
+      // its own a couple of seconds later, instead of moving forever.
+      ptzRenewTimer = window.setInterval(() => { if (ptzHeld) ptzSendMove(true); }, PTZ_RENEW_INTERVAL_MS);
+    }
+
+    function ptzStop() {
+      ptzRenewGeneration++;
+      if (ptzRenewTimer) { window.clearInterval(ptzRenewTimer); ptzRenewTimer = null; }
+      ptzHeld = false;
+      // Always enqueue a real Stop call, even if we don't think anything is
+      // moving right now (an earlier Move may have failed silently, or this
+      // may be a defensive Stop before closing the view) — Stop is cheap and
+      // safety-critical, so we never skip sending it on a guess.
+      ptzEnqueue("ptz/stop", "ptz-stop");
+    }
+
+    function ptzAddOption(preset) {
+      const option = document.createElement("option");
+      option.value = preset.token;
+      option.textContent = preset.name || preset.token;
+      ptzPresetSelect.appendChild(option);
+    }
+
+    function ptzUpdateControls() {
+      const count = ptzPresetSelect.options.length;
+      const hasPresets = count > 0;
+      ptzPresetSelect.parentElement.hidden = !hasPresets;
+      ptzPresetSelect.disabled = !hasPresets;
+      ptzPresetGo.disabled = !hasPresets;
+      ptzSave.hidden = count >= ptzLimit;
+      if (ptzLimit > 0 && count >= ptzLimit) ptzFeedback.textContent = "All preset slots are in use.";
+    }
+
+    let ptzLimit = 0;
+    function ptzSetReady(view, ready) {
+      view.ready = ready;
+      for (const button of ptzConsole.querySelectorAll("[data-pan], [data-zoom]")) {
+        button.disabled = !ready;
+      }
+      ptzName.disabled = ptzSubmit.disabled = !ready;
+      ptzPresetSelect.disabled = ptzPresetGo.disabled = !ready || !ptzPresetSelect.options.length;
+    }
+
+    function ptzReconnect(view) {
+      if (view !== ptzView || view.timer) return;
+      ptzSetReady(view, false);
+      if (ptzHeld) ptzStop();
+      ptzFeedback.textContent = "Reconnecting to camera…";
+      view.timer = window.setTimeout(() => {
+        view.timer = null;
+        return ptzDiscover(view);
+      }, view.delay);
+      view.delay = Math.min(30000, view.delay * 2);
+    }
+
+    function ptzStopForFullscreen() {
+      if (!ptzView?.available) return;
+      ptzView.movementEpoch++;
+      ptzStop();
+    }
+
+    async function ptzCheckAndShow(cameraUuid) {
+      ptzCameraUuid = cameraUuid;
+      const view = {cameraUuid, key: "camadmiral.ptz." + cameraUuid, delay: 2000, movementEpoch: 0};
+      ptzView = view;
+      ptzPresetSelect.innerHTML = "";
+      ptzName.value = "";
+      ptzLimit = 0;
+      ptzUpdateControls();
+      ptzSetReady(view, false);
+      // Only remember which controls to draw. Never persist names, tokens or commands.
+      let hint;
+      try { hint = localStorage.getItem(view.key); } catch {}
+      view.available = hint === "pan" || hint === "zoom";
+      ptzConsole.hidden = !view.available;
+      ptzConsole.querySelector(".ptz-zoom").hidden = hint !== "zoom";
+      ptzFeedback.textContent = "Connecting to camera…";
+      await ptzDiscover(view);
+    }
+
+    async function ptzDiscover(view) {
+      if (view !== ptzView) return;
+      const {cameraUuid} = view;
+      const controller = new AbortController();
+      view.controller = controller;
+      const timeout = setTimeout(() => controller.abort(), 20000);
+      try {
+        const response = await fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/ptz/presets`,
+          {signal: controller.signal});
+        const result = await response.json().catch(() => null);
+        if (view !== ptzView || ptzCameraUuid !== cameraUuid) return;
+        if (!result?.ptz_available) {
+          if (response.status >= 500 || result?.status === "offline" || result?.status === "unreachable" ||
+              (view.available && result?.status === "onvif_error")) {
+            ptzReconnect(view);
+          } else {
+            ptzFeedback.textContent = "Camera controls unavailable.";
+          }
+          return;
+        }
+        const zoom = result.continuous_zoom ?? (!view.available || !ptzConsole.querySelector(".ptz-zoom").hidden);
+        if (result.status === "unreachable" && view.available) {
+          ptzReconnect(view);
+          return;
+        }
+        ptzConsole.querySelector(".ptz-zoom").hidden = !zoom;
+        try { localStorage.setItem(view.key, zoom ? "zoom" : "pan"); } catch {}
+        const selected = ptzPresetSelect.value;
+        ptzPresetSelect.innerHTML = "";
+        for (const preset of result.presets || []) ptzAddOption(preset);
+        if (Array.from(ptzPresetSelect.options).some(option => option.value === selected)) {
+          ptzPresetSelect.value = selected;
+        }
+        ptzLimit = result.status === "ok" ? result.max_presets || 0 : 0;
+        view.delay = 2000;
+        ptzFeedback.textContent = "";
+        ptzUpdateControls();
+        ptzSetReady(view, true);
+        view.available = true;
+        ptzConsole.hidden = false;
+        if (result.status === "unreachable") ptzReconnect(view);
+      } catch {
+        ptzReconnect(view);
+      } finally {
+        clearTimeout(timeout);
+        view.controller = null;
+      }
+    }
+
+    async function ptzSavePosition(event) {
+      event.preventDefault();
+      const name = ptzName.value.trim();
+      if (!ptzCameraUuid || ptzSave.hidden || ptzSubmit.disabled) return;
+      if (!name) {
+        ptzFeedback.textContent = "Enter a preset name.";
+        return;
+      }
+      const session = liveSession;
+      ptzSubmit.disabled = ptzName.disabled = true;
+      ptzFeedback.textContent = "Saving…";
+      if (ptzHeld) ptzStop();
+      try {
+        const response = await ptzEnqueue("ptz/presets", "ptz-save-preset", {name});
+        const result = await response.json();
+        if (session !== liveSession) return;
+        if (!ptzView?.ready) return;
+        if (!response.ok || !result.token) {
+          ptzFeedback.textContent = result.status === "duplicate_name" ? "Choose another name."
+            : result.status === "presets_full" ? "All preset slots are in use."
+            : "Save unconfirmed. Reopen live view to check.";
+          return;
+        }
+        ptzAddOption({name, token: result.token});
+        ptzPresetSelect.value = result.token;
+        ptzName.value = "";
+        ptzFeedback.textContent = "Position saved.";
+        ptzUpdateControls();
+      } catch {
+        if (session === liveSession && ptzView?.ready) ptzFeedback.textContent = "Save unconfirmed. Reopen live view to check.";
+      } finally {
+        if (session === liveSession && ptzView?.ready) ptzSubmit.disabled = ptzName.disabled = false;
+      }
+    }
+
+    ptzSave.addEventListener("submit", ptzSavePosition);
+
+    for (const button of ptzConsole.querySelectorAll(".ptz-pad button[data-pan]")) {
+      const pan = Number(button.dataset.pan);
+      const tilt = Number(button.dataset.tilt);
+      button.addEventListener("pointerdown", event => { event.preventDefault(); button.setPointerCapture(event.pointerId); ptzMove(pan, tilt); });
+      button.addEventListener("pointerup", ptzStop);
+      button.addEventListener("pointercancel", ptzStop);
+      button.addEventListener("pointerleave", ptzStop);
+    }
+    for (const button of ptzConsole.querySelectorAll(".ptz-zoom button[data-zoom]")) {
+      const zoom = Number(button.dataset.zoom);
+      button.addEventListener("pointerdown", event => { event.preventDefault(); button.setPointerCapture(event.pointerId); ptzMove(0, 0, zoom); });
+      button.addEventListener("pointerup", ptzStop);
+      button.addEventListener("pointercancel", ptzStop);
+      button.addEventListener("pointerleave", ptzStop);
+    }
+    ptzConsole.querySelector("[data-ptz-stop]").addEventListener("click", ptzStop);
+    ptzPresetGo.addEventListener("click", () => {
+      if (!ptzCameraUuid || !ptzPresetSelect.value) return;
+      ptzEnqueue(`ptz/presets/${encodeURIComponent(ptzPresetSelect.value)}/goto`, "ptz-goto-preset");
+    });
 
     function pumpLiveBuffer() {
       const buffer = liveSourceBuffer;
@@ -3391,6 +3779,7 @@
 
     function scheduleLiveReconnect(cameraUuid, session) {
       if (session !== liveSession || liveModal.hidden) return;
+      if (ptzView?.ready && ptzCameraUuid === cameraUuid) ptzReconnect(ptzView);
       setLiveStatus("Reconnecting...", true);
       liveReconnectTimer = window.setTimeout(() => startLiveTransport(cameraUuid, session), 1500);
     }
@@ -3452,6 +3841,7 @@
       syncModalOpen();
       liveClose.focus();
       startLiveTransport(cameraUuid, session);
+      ptzCheckAndShow(cameraUuid);
     }
 
     function frigateSyncError(errorCode) {
@@ -5011,10 +5401,31 @@
       }
     });
     liveClose.addEventListener("click", closeLiveView);
+    function setVideoOnly(active) {
+      liveModal.classList.toggle("video-only", active);
+      liveFullscreen.title = active ? "Exit fullscreen" : "Open fullscreen";
+      liveFullscreen.setAttribute("aria-label", liveFullscreen.title);
+      liveFullscreen.textContent = active ? "×" : "⛶";
+    }
+
+    function exitVideoOnly() {
+      if (document.fullscreenElement === liveFullscreen.closest(".live-frame")) {
+        document.exitFullscreen().catch(() => setVideoOnly(false));
+      } else {
+        setVideoOnly(false);
+      }
+    }
+
     liveFullscreen.addEventListener("click", () => {
+      if (liveModal.classList.contains("video-only")) return exitVideoOnly();
+      ptzStopForFullscreen();
+      setVideoOnly(true);
       const frame = liveFullscreen.closest(".live-frame");
+      // Keep the viewport-sized player if native fullscreen is unavailable.
       if (frame.requestFullscreen) frame.requestFullscreen().catch(() => {});
-      else if (liveVideo.webkitEnterFullscreen) liveVideo.webkitEnterFullscreen();
+    });
+    document.addEventListener("fullscreenchange", () => {
+      if (!document.fullscreenElement) setVideoOnly(false);
     });
     liveVideo.addEventListener("playing", () => {
       liveModal.dataset.transport = "mse-playing";
@@ -5028,6 +5439,7 @@
     });
     document.addEventListener("keydown", event => {
       if (event.key !== "Escape") return;
+      if (liveModal.classList.contains("video-only")) return exitVideoOnly();
       if (!availabilityTooltip.hidden) dismissAvailabilityTooltip();
       else if (!cameraActionMenu.hidden) closeCameraActionMenu();
       else if (!confirmModal.hidden) closeConfirmation();

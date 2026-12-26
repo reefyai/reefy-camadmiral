@@ -509,6 +509,73 @@ class ResultTests(unittest.TestCase):
 
         rtsp.assert_not_called()
 
+    def test_typed_unicast_only_for_verified_rtsp_without_onvif(self) -> None:
+        interface = discovery.LanInterface(
+            name="eth0", address=ipaddress.IPv4Address("192.168.10.2"),
+            network=ipaddress.IPv4Network("192.168.10.0/24"),
+        )
+        target = "192.168.10.20"
+        known = "192.168.10.21"
+        endpoint = {"verified": True, "port": 554}
+        rtsp = [
+            {"ip": target, "endpoints": [endpoint]},
+            {"ip": known, "endpoints": [endpoint]},
+            {"ip": "192.168.10.22", "endpoints": [{"verified": False}]},
+        ]
+        sent = []
+        replies = [
+            (PROBE_RESPONSE, ("192.168.10.25", 3702)),
+            (b"<Fault/>", (target, 3702)),
+            (PROBE_RESPONSE, (target, 3702)),
+            (PROBE_RESPONSE, (target, 3702)),
+        ]
+
+        class CameraSocket(_FakeUdpSocket):
+            def sendto(self, payload, destination):
+                sent.append((payload, destination))
+
+            def recvfrom(self, size):
+                if replies:
+                    return replies.pop(0)
+                raise socket.timeout
+
+        existing = {"ip": known, "service_urls": ["http://192.168.10.21/onvif/device_service"]}
+        with (
+            patch.object(discovery, "private_lan_interfaces", return_value=[interface]),
+            patch.object(discovery, "discover_onvif", return_value=[existing]),
+            patch.object(discovery, "discover_rtsp", return_value=rtsp),
+            patch.object(discovery, "read_arp_table", return_value={}),
+            patch.object(discovery.socket, "socket", CameraSocket),
+        ):
+            result = discovery.scan_lan()
+        self.assertEqual([address for _, address in sent], [(target, 3702)] * 2)
+        self.assertIn(b"dn:NetworkVideoTransmitter", sent[0][0])
+        self.assertIn(b"tds:Device", sent[1][0])
+        self.assertEqual(len(result["devices"]), 3)
+        devices = {item["ip"]: item for item in result["devices"]}
+        self.assertEqual(devices[target]["onvif"]["endpoint_reference"], "urn:uuid:camera-1")
+        self.assertEqual(devices[target]["rtsp"], [endpoint])
+        self.assertEqual(devices[known]["onvif"], existing)
+        self.assertIsNone(devices["192.168.10.22"]["onvif"])
+
+    def test_failed_typed_retry_retains_verified_rtsp(self) -> None:
+        interface = discovery.LanInterface(
+            name="eth0", address=ipaddress.IPv4Address("192.168.10.2"),
+            network=ipaddress.IPv4Network("192.168.10.0/24"),
+        )
+        rtsp = [{"ip": "192.168.10.20", "endpoints": [{"verified": True, "port": 554}]}]
+        with (
+            patch.object(discovery, "private_lan_interfaces", return_value=[interface]),
+            patch.object(discovery, "discover_onvif", return_value=[]),
+            patch.object(discovery, "discover_rtsp", return_value=rtsp),
+            patch.object(discovery, "read_arp_table", return_value={}),
+            patch.object(discovery.socket, "socket", side_effect=OSError("no route")),
+        ):
+            result = discovery.scan_lan()
+        self.assertEqual(result["devices"][0]["rtsp"], rtsp[0]["endpoints"])
+        self.assertIsNone(result["devices"][0]["onvif"])
+        self.assertTrue(any("typed retry failed" in line for line in result["raw_log"]))
+
     def test_onvif_and_rtsp_scanners_run_in_parallel(self) -> None:
         interface = discovery.LanInterface(
             name="eth0",

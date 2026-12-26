@@ -773,3 +773,40 @@ resolution, and the identity test still requires complete new recordings and rea
 old/new playback. When bounded automatic recovery asks for manual action, these
 fixtures model an explicit operator restart, assert no background restart preceded
 it, and retain the original automatic readiness budgets and data assertions.
+
+### ONVIF PTZ browser regression
+
+Run `python3 e2e/run.py` with the standard lab prerequisites. After baseline
+adoption, WebKit drives the live controls against the real app and the
+main ONVIF camera. The fixture exposes state and outage controls on a
+random loopback port. A loopback forwarder supplies the synthetic lab login
+on WebKit live WebSocket upgrades. No app responses are intercepted in this scenario.
+
+The test compares movement, renewal, Stop, zoom, preset creation, duplicate
+rejection and recall with camera state. It drops ONVIF while RTSP continues,
+checks camera-side motion expiry and a failed discovery retry, then requires
+automatic recovery and a new successful movement. The gate log records
+`ONVIF PTZ browser E2E passed` with the synthetic camera event trace.
+Position is simulated numerically. The video pixels do not move.
+
+The advertised PTZ address returns unrelated SOAP with HTTP 200. The
+working fallback accepts only the main profile. Both video profiles share
+one video source. Run the endpoint and channel checks separately with
+`python3 -m unittest tests.test_app.PtzApiTests tests.test_onvif_client.OnvifPtzClientTests`.
+The imported camera test reverses the channels and requires Move, Stop
+and Go to reject missing or ambiguous matches without changing stored streams.
+
+### Typed ONVIF discovery
+
+Run `python3 e2e/run.py` in the standard Docker lab. The multi-subnet
+scenario includes a camera that receives only unicast, faults on generic
+probes and answers typed probes. The full scan must produce one camera,
+preserve its RTSP service and resolve both media profiles through ONVIF.
+A separate RTSP-only camera must stay RTSP-only.
+
+The [baseline run](https://github.com/reefyai/reefy-camadmiral/actions/runs/51706197410)
+on `91623dc2dfa84bb27f332a2622c9f31249e0b5ed` reproduced the missing
+service with the application code from `2966e228d8b2e7995b2daa2e668ec4a38ca0abd9`.
+Look for `typed-unicast discovery passed` and the JSON profile list in
+the fixed run. Run `python3 -m unittest tests.test_discovery` for the
+target selection, sender filtering and RTSP preservation cases.

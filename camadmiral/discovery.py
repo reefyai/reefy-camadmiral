@@ -391,12 +391,8 @@ def _probe_message(
     return envelope.encode("utf-8")
 
 
-def onvif_probe_messages() -> tuple[bytes, ...]:
+def _typed_onvif_probes() -> tuple[bytes, ...]:
     return (
-        _probe_message(
-            "http://schemas.xmlsoap.org/ws/2005/04/discovery",
-            "http://schemas.xmlsoap.org/ws/2004/08/addressing",
-        ),
         _probe_message(
             "http://schemas.xmlsoap.org/ws/2005/04/discovery",
             "http://schemas.xmlsoap.org/ws/2004/08/addressing",
@@ -407,6 +403,16 @@ def onvif_probe_messages() -> tuple[bytes, ...]:
             "http://schemas.xmlsoap.org/ws/2004/08/addressing",
             "tds:Device",
         ),
+    )
+
+
+def onvif_probe_messages() -> tuple[bytes, ...]:
+    return (
+        _probe_message(
+            "http://schemas.xmlsoap.org/ws/2005/04/discovery",
+            "http://schemas.xmlsoap.org/ws/2004/08/addressing",
+        ),
+        *_typed_onvif_probes(),
         _probe_message(
             "http://docs.oasis-open.org/ws-dd/ns/discovery/2009/01",
             "http://www.w3.org/2005/08/addressing",
@@ -577,13 +583,23 @@ def discover_onvif_address(
     target = ipaddress.IPv4Address(address)
     if target not in interface.network or target == interface.address:
         raise ValueError(f"Address must be inside {interface.network}")
-    discovered: dict[str, dict[str, Any]] = {}
-    messages = onvif_probe_messages()
     emit(f"ONVIF: probing explicit address {target}:{ONVIF_MULTICAST[1]}")
+    result = _unicast_onvif(interface, [str(target)], onvif_probe_messages())
+    emit(f"ONVIF: explicit probe found {len(result)} camera service(s)")
+    return result
+
+
+def _unicast_onvif(
+    interface: LanInterface, addresses: list[str], messages: tuple[bytes, ...],
+) -> list[dict[str, Any]]:
+    """Share one response deadline across the selected addresses on this interface."""
+    targets = set(addresses)
+    discovered: dict[tuple[str, str], dict[str, Any]] = {}
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP) as sock:
         sock.bind((str(interface.address), 0))
-        for message in messages:
-            sock.sendto(message, (str(target), ONVIF_MULTICAST[1]))
+        for address in addresses:
+            for message in messages:
+                sock.sendto(message, (address, ONVIF_MULTICAST[1]))
         deadline = time.monotonic() + ONVIF_TIMEOUT
         while True:
             remaining = deadline - time.monotonic()
@@ -594,16 +610,14 @@ def discover_onvif_address(
                 payload, sender = sock.recvfrom(65535)
             except socket.timeout:
                 break
-            if sender[0] != str(target):
+            if sender[0] not in targets:
                 continue
             for match in parse_probe_matches(payload, sender[0]):
                 if not is_onvif_camera(match):
                     continue
                 key = str(match.get("endpoint_reference") or match["ip"])
-                discovered[key] = match
-    result = list(discovered.values())
-    emit(f"ONVIF: explicit probe found {len(result)} camera service(s)")
-    return result
+                discovered[sender[0], key] = match
+    return list(discovered.values())
 
 
 def _probe_rtsp(address: str, port: int) -> dict[str, Any] | None:
@@ -1248,6 +1262,7 @@ def scan_lan(
             for scanner, state in subnet_scanners.items():
                 progress(scanner, state, interface)
     results: dict[str, Any] = {"onvif": [], "rtsp": [], "reachability": []}
+    verified_rtsp: dict[LanInterface, list[str]] = defaultdict(list)
     scanner_failures: dict[str, list[str]] = defaultdict(list)
     scanner_successes: Counter[str] = Counter()
     coordinator_workers = min(SCAN_COORDINATOR_WORKERS, len(interfaces) * 3)
@@ -1294,7 +1309,13 @@ def scan_lan(
         for future in concurrent.futures.as_completed(futures):
             scanner, interface = futures[future]
             try:
-                results[scanner].extend(future.result())
+                observations = future.result()
+                results[scanner].extend(observations)
+                if scanner == "rtsp":
+                    verified_rtsp[interface].extend(
+                        item["ip"] for item in observations
+                        if any(endpoint.get("verified") for endpoint in item["endpoints"])
+                    )
             except Exception as exc:
                 outcome = "error"
                 scanner_failures[scanner].append(
@@ -1323,6 +1344,26 @@ def scan_lan(
                 subnet_state["error"] = "; ".join(failures.values())[:200]
             if progress:
                 progress(scanner, outcome, interface)
+
+        # Some devices reject an untyped Probe and never receive multicast.
+        # Retry only verified RTSP responders missed by normal WS-Discovery.
+        known = {item["ip"] for item in results["onvif"]}
+        retries = {}
+        for interface, addresses in verified_rtsp.items():
+            targets = _bounded_interface_addresses(interface, set(addresses) - known)
+            if targets:
+                log(f"ONVIF: typed retry for {len(targets)} RTSP host(s) on {interface.network}")
+                retries[pool.submit(_unicast_onvif, interface, targets, _typed_onvif_probes())] = interface
+                known.update(targets)
+        for future in concurrent.futures.as_completed(retries):
+            interface = retries[future]
+            try:
+                matches = future.result()
+            except OSError as exc:
+                log(f"ONVIF: typed retry failed on {interface.network}: {exc}")
+                continue
+            results["onvif"].extend(matches)
+            log(f"ONVIF: typed retry found {len(matches)} service(s) on {interface.network}")
     for scanner in scanners:
         if scanners[scanner] == "skipped":
             pass
