@@ -48,6 +48,15 @@ SERVICES = envelope(
     '<tds:GetServicesResponse><tds:Service><tds:Namespace>http://www.onvif.org/ver10/media/wsdl</tds:Namespace>'
     f'<tds:XAddr>{MEDIA_URL}</tds:XAddr></tds:Service>{PTZ_SERVICE}</tds:GetServicesResponse>',
 )
+EXTRA_PROFILE = (
+    '<trt:Profiles token="aux"><tt:Name>Auxiliary</tt:Name>'
+    '<tt:VideoSourceConfiguration><tt:SourceToken>sensor</tt:SourceToken></tt:VideoSourceConfiguration>'
+    '<tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding>'
+    '<tt:Resolution><tt:Width>800</tt:Width><tt:Height>450</tt:Height></tt:Resolution>'
+    '<tt:RateControl><tt:FrameRateLimit>6</tt:FrameRateLimit></tt:RateControl>'
+    '</tt:VideoEncoderConfiguration></trt:Profiles>'
+    if os.environ.get("ONVIF_EXTRA_PROFILE") == "1" else ""
+)
 PROFILES = envelope(
     'xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"',
     '<trt:GetProfilesResponse>'
@@ -62,7 +71,7 @@ PROFILES = envelope(
     '<tt:VideoEncoderConfiguration>'
     f'<tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>{SUB_WIDTH}</tt:Width><tt:Height>{SUB_HEIGHT}</tt:Height></tt:Resolution>'
     f'<tt:RateControl><tt:FrameRateLimit>{SUB_FPS}</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl>'
-    '</tt:VideoEncoderConfiguration></trt:Profiles></trt:GetProfilesResponse>',
+    f'</tt:VideoEncoderConfiguration></trt:Profiles>{EXTRA_PROFILE}</trt:GetProfilesResponse>',
 )
 
 
@@ -188,6 +197,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             response = PROFILES
         elif b"GetStreamUri" in payload:
             token = "sub" if b">sub<" in payload else "main"
+            if EXTRA_PROFILE and b">aux<" in payload:
+                token = "aux"
             response = envelope(
                 'xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"',
                 f'<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://{ADDRESS}:8554/{token}</tt:Uri>'

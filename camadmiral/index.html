@@ -565,9 +565,20 @@
     .confirm-message { color: #a9bac6; font-size: 13px; line-height: 1.55; }
     .confirm-modal { z-index: 120; }
     .live-dialog .modal-body { padding: 12px; }
+    .live-stream-row {
+      display: flex; align-items: center; justify-content: center; gap: 10px;
+      margin-top: 10px; color: #a9bac6; font-size: 14px; min-width: 0;
+    }
+    .live-stream-row select {
+      width: 310px; min-width: 0; height: 40px; padding: 0 10px;
+      border: 1px solid rgba(148, 163, 184, .35); border-radius: 8px;
+      background: #0f1e2d; color: #e2e8f0; text-overflow: ellipsis; font-size: 16px;
+    }
+    .live-modal:has(.live-stream-row:not([hidden])) { --selector-height: 50px; }
+    .live-modal.video-only .live-stream-row { display: none; }
     @media (width < 960px) {
       .live-modal:not(.video-only) .live-dialog:has(.ptz-console:not([hidden])) .live-frame {
-        max-height: max(180px, calc(100dvh - 300px));
+        max-height: max(180px, calc(100dvh - 300px - var(--selector-height, 0px)));
       }
     }
     .live-frame {
@@ -632,7 +643,7 @@
         display: grid; grid-template-columns: minmax(0, 1fr);
       }
       .live-modal:not(.video-only) .live-frame {
-        grid-area: 1 / 1; max-height: max(240px, calc(100dvh - 134px));
+        grid-area: 1 / 1; max-height: max(240px, calc(100dvh - 134px - var(--selector-height, 0px)));
       }
       .ptz-console {
         --ptz-size: 32px;
@@ -1071,6 +1082,10 @@
           <div class="live-status" id="live-status">Connecting to camera...</div>
           <button class="live-fullscreen" id="live-fullscreen" type="button" aria-label="Open fullscreen" title="Open fullscreen">⛶</button>
         </div>
+        <div class="live-stream-row" hidden>
+          <label for="live-stream">Stream</label>
+          <select id="live-stream"></select>
+        </div>
         <div class="ptz-console" id="ptz-console" role="group" aria-label="Camera controls" hidden>
           <div class="ptz-pad" role="group" aria-label="Pan and tilt">
             <button type="button" data-pan="-1" data-tilt="1" aria-label="Up-left">↖</button>
@@ -1174,6 +1189,7 @@
     const confirmAction = document.querySelector("#confirm-action");
     const liveModal = document.querySelector("#live-modal");
     const liveTitle = document.querySelector("#live-title");
+    const liveStream = document.querySelector("#live-stream");
     const liveVideo = document.querySelector("#live-video");
     const liveFallback = document.querySelector("#live-fallback");
     const liveStatus = document.querySelector("#live-status");
@@ -3366,13 +3382,14 @@
 
     function liveWebSocketUrl(cameraUuid) {
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      return `${protocol}//${window.location.host}/internal/cameras/${encodeURIComponent(cameraUuid)}/live`;
+      return `${protocol}//${window.location.host}/internal/cameras/${encodeURIComponent(cameraUuid)}/live${liveStreamQuery(liveStream.value)}`;
     }
 
     function resetLiveMedia() {
       liveMode = null;
       liveAppendQueue = [];
       liveAppendBytes = 0;
+      liveSourceBuffer?.removeEventListener("updateend", pumpLiveBuffer);
       liveSourceBuffer = null;
       liveMediaSource = null;
       liveVideo.pause();
@@ -3383,6 +3400,7 @@
       liveMediaUrl = null;
       if (liveFallbackUrl) URL.revokeObjectURL(liveFallbackUrl);
       liveFallbackUrl = null;
+      liveFallback.onload = null;
       liveFallback.removeAttribute("src");
       liveFallback.hidden = true;
       liveVideo.hidden = false;
@@ -3423,21 +3441,26 @@
     const PTZ_RENEW_INTERVAL_MS = 1200; // well inside the server's PTZ_MOVE_TIMEOUT_SECONDS camera-side timeout
 
     function ptzHide() {
+      // Capture the old stream for Stop before replacing the live session.
+      ptzStop();
       if (ptzView) {
         window.clearTimeout(ptzView.timer);
         ptzView.controller?.abort();
         ptzView = null;
       }
-      ptzStop(); // Stop is always available, including during recovery.
       ptzCameraUuid = null;
       ptzConsole.hidden = true;
       ptzPresetSelect.innerHTML = "";
     }
 
-    function ptzRequest(cameraUuid, path, actionHeader, body) {
+    function liveStreamQuery(streamUuid) {
+      return streamUuid ? "?stream_uuid=" + encodeURIComponent(streamUuid) : "";
+    }
+
+    function ptzRequest(cameraUuid, path, actionHeader, body, streamUuid) {
       const headers = {"X-CamAdmiral-Action": actionHeader};
       if (body !== undefined) headers["Content-Type"] = "application/json";
-      return fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/${path}`, {
+      return fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/${path}${liveStreamQuery(streamUuid)}`, {
         method: "POST",
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined
@@ -3460,7 +3483,7 @@
             movementEpoch !== view?.movementEpoch) return;
         let response;
         try {
-          response = await ptzRequest(cameraUuid, path, actionHeader, body);
+          response = await ptzRequest(cameraUuid, path, actionHeader, body, view?.streamUuid);
         } catch {
           // A lost response is ambiguous. Only repeat discovery, never the command.
         }
@@ -3554,9 +3577,10 @@
       ptzStop();
     }
 
-    async function ptzCheckAndShow(cameraUuid) {
+    async function ptzCheckAndShow(cameraUuid, streamUuid = "") {
       ptzCameraUuid = cameraUuid;
-      const view = {cameraUuid, key: "camadmiral.ptz." + cameraUuid, delay: 2000, movementEpoch: 0};
+      const key = "camadmiral.ptz." + cameraUuid + (streamUuid ? "." + streamUuid : "");
+      const view = {cameraUuid, streamUuid, key, delay: 2000, movementEpoch: 0};
       ptzView = view;
       ptzPresetSelect.innerHTML = "";
       ptzName.value = "";
@@ -3580,7 +3604,7 @@
       view.controller = controller;
       const timeout = setTimeout(() => controller.abort(), 20000);
       try {
-        const response = await fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/ptz/presets`,
+        const response = await fetch(`/internal/cameras/${encodeURIComponent(cameraUuid)}/ptz/presets${liveStreamQuery(view.streamUuid)}`,
           {signal: controller.signal});
         const result = await response.json().catch(() => null);
         if (view !== ptzView || ptzCameraUuid !== cameraUuid) return;
@@ -3736,8 +3760,8 @@
         liveSourceBuffer = liveMediaSource.addSourceBuffer(mimeType);
         liveSourceBuffer.mode = "segments";
         liveSourceBuffer.addEventListener("updateend", pumpLiveBuffer);
-        liveSourceBuffer.addEventListener("error", () => {
-          if (liveSocket) liveSocket.close();
+        liveSourceBuffer.addEventListener("error", event => {
+          if (event.target === liveSourceBuffer && liveSocket) liveSocket.close();
         });
         liveModal.dataset.transport = "mse-configured";
         setLiveStatus("Starting video...");
@@ -3757,7 +3781,8 @@
       liveMediaSource = new MediaSourceClass();
       liveVideo.hidden = false;
       liveFallback.hidden = true;
-      liveMediaSource.addEventListener("sourceopen", () => {
+      liveMediaSource.addEventListener("sourceopen", event => {
+        if (event.target !== liveMediaSource || socket !== liveSocket) return;
         const codecs = liveCodecs
           .filter(codec => MediaSourceClass.isTypeSupported(`video/mp4; codecs=\"${codec}\"`))
           .join();
@@ -3804,6 +3829,7 @@
             const previousUrl = liveFallbackUrl;
             liveFallbackUrl = nextUrl;
             liveFallback.onload = () => {
+              if (socket !== liveSocket || liveFallbackUrl !== nextUrl) return;
               liveStatus.hidden = true;
               if (previousUrl) URL.revokeObjectURL(previousUrl);
             };
@@ -3820,7 +3846,9 @@
           else setLiveStatus("Waiting for camera...", true);
         }
       };
-      socket.onerror = () => setLiveStatus("Connection error", true);
+      socket.onerror = () => {
+        if (socket === liveSocket) setLiveStatus("Connection error", true);
+      };
       socket.onclose = () => {
         if (liveSocket === socket) {
           liveSocket = null;
@@ -3830,18 +3858,56 @@
       };
     }
 
-    function showLiveView(cameraUuid, displayName) {
-      closeLiveView();
-      const session = liveSession;
+    function liveStreamOptions(streams, saved) {
+      const enabled = streams.filter(s => s.stream_uuid && s.enabled && s.uri);
+      const labels = new Set();
+      const options = enabled.map((stream, index) => {
+        const width = stream.probed_width || stream.width;
+        const height = stream.probed_height || stream.height;
+        const name = (stream.name || `Stream ${index + 1}`)
+          .replace(/^Profile\d+_MainStream$/i, "Main stream")
+          .replace(/^Profile\d+_SubStream$/i, "Substream");
+        let label = width && height ? `${name} · ${width} × ${height}` : name;
+        if (labels.has(label)) label += ` (${index + 1})`;
+        labels.add(label);
+        return {label, id: stream.stream_uuid};
+      });
+      const selected = options.length > 1 && options.some(o => o.id === saved) ? saved : "";
+      return {options, selected};
+    }
+
+    function playLiveStream(cameraUuid) {
+      liveSession += 1;
+      ptzHide();
+      destroyLiveTransport();
+      setLiveStatus("Connecting to camera...");
+      startLiveTransport(cameraUuid, liveSession);
+      ptzCheckAndShow(cameraUuid, liveStream.value);
+    }
+
+    function showLiveView(cameraUuid, displayName, streams) {
+      const key = "camadmiral.live.stream." + cameraUuid;
+      let saved;
+      try { saved = localStorage.getItem(key); } catch {}
+      const {options, selected} = liveStreamOptions(streams, saved);
+      liveStream.replaceChildren(new Option("Auto", ""), ...options.map(o => new Option(o.label, o.id)));
+      liveStream.parentElement.hidden = options.length < 2;
+      liveStream.value = selected;
+      if (saved && !selected) {
+        try { localStorage.removeItem(key); } catch {}
+      }
+      liveStream.onchange = () => {
+        try {
+          if (liveStream.value) localStorage.setItem(key, liveStream.value);
+          else localStorage.removeItem(key);
+        } catch {}
+        playLiveStream(cameraUuid);
+      };
       liveTitle.textContent = `Live view: ${displayName || "Camera"}`;
-      liveStatus.textContent = "Connecting to camera...";
-      liveStatus.classList.remove("error");
-      liveStatus.hidden = false;
       liveModal.hidden = false;
       syncModalOpen();
       liveClose.focus();
-      startLiveTransport(cameraUuid, session);
-      ptzCheckAndShow(cameraUuid);
+      playLiveStream(cameraUuid);
     }
 
     function frigateSyncError(errorCode) {
@@ -5036,7 +5102,7 @@
           previewCell.setAttribute("aria-haspopup", "dialog");
           previewCell.setAttribute("aria-label", `Open live view for ${device.display_name || "camera"}`);
           previewCell.title = "Open live view";
-          previewCell.addEventListener("click", () => showLiveView(device.adoption.camera_uuid, device.display_name));
+          previewCell.addEventListener("click", () => showLiveView(device.adoption.camera_uuid, device.display_name, device.adoption.streams || []));
         }
         const previewPlaceholder = addText(previewCell, "span", "preview-placeholder", device.blocked ? "Blocked" : device.adoption ? "Waiting for video" : "Not adopted");
         if (device.adoption?.camera_uuid && device.adoption.thumbnail_captured_at) {

@@ -212,6 +212,7 @@ services:
     mac_address: "02:00:00:00:00:13"
     environment:
       ONVIF_PTZ: "1"
+      ONVIF_EXTRA_PROFILE: "1"
       ONVIF_TYPED_UNICAST_ONLY: "1"
     ports:
       - "127.0.0.1::8080"
@@ -235,6 +236,7 @@ services:
       ONVIF_ADDRESS: 172.30.0.15
       ONVIF_UUID: synthetic-onvif-camera
       ONVIF_NAME: Synthetic ONVIF
+      ONVIF_EXTRA_PROFILE: "1"
       ONVIF_MEDIA_CONFIG: /e2e/camera-onvif-moved.yaml
       ONVIF_MAIN_WIDTH: "960"
       ONVIF_MAIN_HEIGHT: "540"
@@ -264,6 +266,7 @@ services:
       ONVIF_ADDRESS: 172.30.0.16
       ONVIF_UUID: synthetic-onvif-replacement
       ONVIF_NAME: Synthetic replacement ONVIF
+      ONVIF_EXTRA_PROFILE: "1"
       ONVIF_MEDIA_CONFIG: /e2e/camera-onvif-moved.yaml
       ONVIF_MAIN_WIDTH: "960"
       ONVIF_MAIN_HEIGHT: "540"

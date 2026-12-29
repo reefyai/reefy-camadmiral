@@ -1777,7 +1777,7 @@ class CameraRepository:
                 )
         return inventory
 
-    def preview_stream_for_camera(self, camera_uuid: str) -> dict[str, str] | None:
+    def preview_stream_for_camera(self, camera_uuid: str, stream_uuid: str | None = None) -> dict[str, str] | None:
         with self.connect() as connection:
             row = connection.execute(
                 "SELECT s.stream_uuid, s.stream_key, s.health_status "
@@ -1786,10 +1786,11 @@ class CameraRepository:
                 "LEFT JOIN consumer_bindings b ON b.camera_uuid = s.camera_uuid "
                 "AND b.stream_uuid = s.stream_uuid "
                 "WHERE s.camera_uuid = ? AND c.enabled = 1 AND s.enabled = 1 "
+                "AND (? IS NULL OR s.stream_uuid = ?) "
                 "ORDER BY CASE s.health_status WHEN 'healthy' THEN 0 WHEN 'degraded' THEN 1 ELSE 2 END, "
                 "CASE b.role WHEN 'detect' THEN 0 WHEN 'record' THEN 1 ELSE 2 END, s.stream_key "
                 "LIMIT 1",
-                (camera_uuid,),
+                (camera_uuid, stream_uuid, stream_uuid),
             ).fetchone()
         return dict(row) if row is not None else None
 
