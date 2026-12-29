@@ -796,12 +796,23 @@ one video source. Run the endpoint and channel checks separately with
 The imported camera test reverses the channels and requires Move, Stop
 and Go to reject missing or ambiguous matches without changing stored streams.
 
+### Live stream selection
+
+Run `python3 e2e/run.py`. In the ONVIF browser scenario WebKit selects
+each of three real relay streams, including an auxiliary profile with
+no recording or detection binding. It checks binary frames on each socket,
+Stop on the previous profile, PTZ on the new profile, per-camera persistence,
+Auto, fullscreen, single-stream hiding, mobile and desktop layout, and
+unchanged role assignments. Look for `Live stream selector E2E passed`.
+Run `python3 -m unittest tests.test_app tests.test_storage tests.test_ui`
+for the corresponding routing, selection and isolation cases.
+
 ### Typed ONVIF discovery
 
 Run `python3 e2e/run.py` in the standard Docker lab. The multi-subnet
 scenario includes a camera that receives only unicast, faults on generic
 probes and answers typed probes. The full scan must produce one camera,
-preserve its RTSP service and resolve both media profiles through ONVIF.
+preserve its RTSP service and resolve all three media profiles through ONVIF.
 A separate RTSP-only camera must stay RTSP-only.
 
 The [baseline run](https://github.com/reefyai/reefy-camadmiral/actions/runs/51706197410)

@@ -3,5 +3,6 @@ api:
 rtsp:
   listen: ":8554"
 streams:
+  aux: "ffmpeg:virtual?video=smptebars&size=800x450&rate=6#video=h264"
   main: "ffmpeg:virtual?video=smptebars&size=960x540&rate=12#video=h264"
   sub: "ffmpeg:virtual?video=smptebars&size=480x270&rate=6#video=h264"

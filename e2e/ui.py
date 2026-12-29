@@ -200,9 +200,13 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
         return end
 
     frames = []
+    streams = page.locator("#live-stream")
+
     def record_live(socket):
-        if socket.url.endswith("/live"):
-            socket.on("framereceived", lambda data: frames.append(len(data)) if isinstance(data, bytes) else None)
+        url = urllib.parse.urlsplit(socket.url)
+        if url.path.endswith("/live"):
+            selected = urllib.parse.parse_qs(url.query).get("stream_uuid", [""])[0]
+            socket.on("framereceived", lambda data: frames.append(selected) if isinstance(data, bytes) else None)
 
     page.on("websocket", record_live)
     preview.click(timeout=30000)
@@ -211,6 +215,60 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
     expect(button("Save")).to_be_enabled()
     expect(select).to_be_hidden()
     wait_for("live binary frames", lambda _: len(frames) >= 2)
+    def bindings():
+        devices = page.request.get(origin + "/internal/discovery").json()["devices"]
+        adoption = next(d["adoption"] for d in devices if d.get("display_name") == "Synthetic ONVIF camera")
+        return adoption["roles"], {s["profile_token"]: s["stream_uuid"] for s in adoption["streams"]}
+
+    roles, ids = bindings()
+    expect(streams).to_be_visible()
+    expect(streams).to_have_value("")
+    expect(streams.locator("option")).to_have_count(4)
+    for token, size in (("main", "1280 × 720"), ("sub", "640 × 360"), ("aux", "800 × 450")):
+        expect(streams.locator(f'option[value="{ids[token]}"]')).to_contain_text(size)
+
+    def choose(value):
+        before = frames.count(value)
+        with page.expect_response(lambda r: r.request.method == "GET"
+                                  and urllib.parse.urlsplit(r.url).path.endswith("/ptz/presets")
+                                  and urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get(
+                                      "stream_uuid", [""])[0] == value) as response:
+            streams.select_option(value=value)
+        if not response.value.json().get("ptz_available"):
+            raise UiScenarioFailure("Selected profile lost PTZ")
+        expect(streams).to_have_value(value)
+        wait_for("binary frames from selected stream", lambda _: frames.count(value) >= before + 2)
+        expect(button("Up")).to_be_enabled()
+
+    choose(ids["main"])
+    button("Right").hover()
+    page.mouse.down()
+    try:
+        moving = wait_for("pan on main", lambda s: s["velocity"] == [0.5, 0, 0])
+        with page.expect_response(lambda r: r.url.endswith("/ptz/stop?stream_uuid=" + ids["main"])) as stop:
+            choose(ids["aux"])
+        if not stop.value.ok:
+            raise UiScenarioFailure("Stop did not reach the old profile")
+        wait_for("Stop on stream switch", lambda s: not any(s["velocity"]) and
+                 s["events"].count("Stop") > moving["events"].count("Stop"))
+    finally:
+        page.mouse.up()
+    hold("Left", [-0.5, 0, 0])
+    page.locator("#live-close").click()
+    page.reload(wait_until="domcontentloaded")
+    single = page.locator("#camera-rows tr.camera-row").filter(has_text="Synthetic authenticated camera")
+    single.locator(".preview-cell").click()
+    expect(streams).to_be_hidden()
+    expect(streams).to_have_value("")
+    page.locator("#live-close").click()
+    preview.click()
+    expect(streams).to_have_value(ids["aux"])
+    choose(ids["sub"])
+    choose("")
+    if bindings() != (roles, ids):
+        raise UiScenarioFailure("Preview changed stream identities or recording/detection bindings")
+    print("Live stream selector E2E passed", json.dumps({"profiles": sorted(ids), "auto": True,
+          "switch_stop": True, "remembered": True, "roles_preserved": True}), flush=True)
     hold("Up-right", [0.5, 0.5, 0], renew=True)
     saved = hold("Zoom in", [0, 0, 0.5])
     button("Stop").click()
@@ -279,10 +337,14 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
         layout = panel.evaluate("""(controls, overlay) => {
             const frame = document.querySelector('.live-frame');
             const area = frame.getBoundingClientRect();
+            const selector = document.querySelector("#live-stream").getBoundingClientRect();
             const box = controls.getBoundingClientRect();
             const body = controls.parentElement;
             const fullscreen = document.querySelector('#live-fullscreen').getBoundingClientRect();
             return {
+                selector: selector.width > 0 && selector.top >= area.bottom &&
+                    selector.left >= area.left - 1 && selector.right <= area.right + 1 &&
+                    (overlay || selector.bottom <= box.top),
                 placement: overlay
                     ? box.left >= area.left && box.left - area.left < 24 &&
                       box.top >= area.top && box.right < area.right &&
@@ -312,6 +374,7 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
         fullscreen.press("Enter")
         expect(panel).to_be_hidden()
         expect(page.locator("#live-title")).to_be_hidden()
+        expect(streams).to_be_hidden()
         expect(fullscreen).to_have_accessible_name("Exit fullscreen")
         expect(page.locator("#live-modal button:visible")).to_have_count(1)
         expect(page.locator(".live-frame #ptz-console")).to_have_count(0)
@@ -339,6 +402,9 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
     fixed = page.locator("#camera-rows tr.camera-row").filter(has_text="Synthetic open camera")
     with page.expect_response(presets_response) as fixed_response:
         fixed.locator(".preview-cell").click()
+    expect(streams).to_be_visible()
+    expect(streams.locator("option")).to_have_count(3)
+    expect(streams).to_have_value("")
     if fixed_response.value.json().get("ptz_available") is not False:
         raise UiScenarioFailure("Expected a fixed RTSP camera without PTZ")
     expect(page.locator("#ptz-toggle")).to_have_count(0)
@@ -353,14 +419,19 @@ def assert_onvif_ptz(page: Page, origin: str) -> None:
     assert_toolbar()
     page.set_viewport_size({"width": 1280, "height": 850})
     assert_toolbar(overlay=True)
+    choose(ids["main"])
+    assert_toolbar(overlay=True)
     expect(select).to_have_value("slot-1")
     hold("Right", [0.5, 0, 0])
     fullscreen.click()
     expect(panel).to_be_hidden()
+    expect(streams).to_be_hidden()
     expect(fullscreen).to_have_accessible_name("Exit fullscreen")
     fullscreen.click()
     expect(fullscreen).to_have_accessible_name("Open fullscreen")
     assert_toolbar(overlay=True)
+    expect(streams).to_have_value(ids["main"])
+    choose("")
     page.set_viewport_size(original_viewport)
     assert_toolbar()
     expect(select.locator("option")).to_have_text([name])

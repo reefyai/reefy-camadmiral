@@ -24,7 +24,7 @@ class RelayConfigurationPolicyTests(unittest.TestCase):
             sources = {camera: [{"stream_key": camera + "_" + path,
                                 "uri": "rtsp://" + host + ":8554/" + path,
                                 "username": "operator", "password": "synthetic-password"}
-                               for path in ("main", "sub")]
+                               for path in (("main", "sub", "aux") if camera == "synthetic-identity" else ("main", "sub"))]
                        for camera, host in (("synthetic-identity", "172.30.0.15"),
                                             ("synthetic-control", "172.30.0.17"))}
             streams = {source["stream_key"]: [faults.authenticated_rtsp_uri(

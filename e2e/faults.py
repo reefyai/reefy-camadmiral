@@ -437,7 +437,7 @@ def assert_onvif_runtime_config_moved() -> None:
     expected_paths = {
         urllib.parse.urlsplit(value[0]).path for value in expected.values()
     }
-    if expected_paths != {"/main", "/sub"}:
+    if expected_paths != {"/main", "/sub", "/aux"}:
         raise RuntimeError("Database has unexpected moved ONVIF stream identities")
     configured = {stream_key: streams.get(stream_key) for stream_key in expected}
     if configured != expected:
@@ -485,7 +485,7 @@ def assert_onvif_runtime_config_moved() -> None:
     moved_paths = {urllib.parse.urlsplit(source).path for source in moved}
     control_paths = {urllib.parse.urlsplit(source).path for source in control_moved}
     if (
-        moved_paths != {"/main", "/sub"}
+        moved_paths != {"/main", "/sub", "/aux"}
         or control_paths != {"/main", "/sub"}
         or stale
         or control_stale

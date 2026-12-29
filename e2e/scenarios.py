@@ -471,6 +471,7 @@ def wait_for_baseline_camera_sources() -> None:
         {
             "rtsp://camera-onvif:8554/main": (1280, 720),
             "rtsp://camera-onvif:8554/sub": (640, 360),
+            "rtsp://camera-onvif:8554/aux": (800, 450),
         },
     )
 
@@ -1244,8 +1245,8 @@ def multi_subnet_discovery() -> None:
         method="POST", headers={"X-CamAdmiral-Action": "inspect"},
     )
     profiles = {profile["token"]: profile["uri"] for profile in inspected.get("profiles", [])}
-    if profiles != {"main": "rtsp://172.30.0.13:8554/main", "sub": "rtsp://172.30.0.13:8554/sub"}:
-        raise ScenarioFailure("ONVIF inspection did not resolve both streams after a full scan")
+    if profiles != {name: f"rtsp://172.30.0.13:8554/{name}" for name in ("main", "sub", "aux")}:
+        raise ScenarioFailure("ONVIF inspection did not resolve all three streams after a full scan")
     print("typed-unicast discovery passed", json.dumps({"profiles": sorted(profiles), "rtsp_only_preserved": True}))
     if scanned.get("network", {}).get("subnet") != "172.30.0.0/24":
         raise ScenarioFailure("Full discovery did not preserve the default LAN as primary")
