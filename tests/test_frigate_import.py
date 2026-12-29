@@ -1390,6 +1390,18 @@ class FrigateImportTests(unittest.TestCase):
         self.assertEqual('applied', result['cameras'][0]['status'])
         return original
 
+    def test_live_quality_preserves_independent_main_and_single_source(self):
+        from camadmiral.frigate_import import _import_menu
+        sub = {'stream_uuid': 'sub', 'width': 640, 'height': 360}
+        main = {'stream_uuid': 'main', 'width': 1920, 'height': 1080}
+        row = {'original': {}, 'aliases': {'detect': 'reader', 'record': 'recorder'}}
+        roles = {'detect': sub, 'record': sub}
+        self.assertIsNone(_import_menu(row, roles, {'existing': sub}))
+        self.assertEqual(list(_import_menu(row, roles, {'existing': main}).items()),
+                         [('Low Resolution', 'reader'), ('High Resolution', 'existing')])
+        row['original'] = {'live': {'streams': {'Custom': 'existing'}}}
+        self.assertIsNone(_import_menu(row, roles, {'existing': main}))
+
     def test_live_quality_migrates_owned_main_and_restores(self):
         original = self.dual_profile_import(explicit=False)
         key = 'legacy_entrance'

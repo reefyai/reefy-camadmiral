@@ -15,7 +15,7 @@ import urllib.parse
 import uuid
 
 from .crypto import decrypt_password, encrypt_password
-from .frigate import FrigateApiError, FrigateClient, media_host_for_mode
+from .frigate import FrigateApiError, FrigateClient, live_choices, live_patch, media_host_for_mode
 from .media import SnapshotError, probe_source, snapshot_frame, source_connection_revisions, video_sdp_signatures
 from .storage import _rtsp_source_key
 
@@ -352,6 +352,36 @@ def _live_source(url, wrapper, audio_mode):
     return 'ffmpeg:' + url + wrapper if wrapper else url
 
 
+def _import_menu(row, role_streams, live_sources):
+    """Upgrade implicit and Main-only views, retaining existing live conversions."""
+    original = row['original'].get('live', {}).get('streams', {})
+    if original and list(original) != ['Main']:
+        return None
+    main = original.get('Main') or next(iter(live_sources), None)
+    if main and (main not in live_sources or len(live_sources) != 1):
+        return None
+    detect, record = role_streams['detect'], role_streams['record']
+    low, high = row['aliases']['detect'], row['aliases']['record']
+    if main:
+        source = live_sources[main]
+        if source['stream_uuid'] == record['stream_uuid']:
+            high = main
+        elif source['stream_uuid'] == detect['stream_uuid']:
+            low = main
+        elif record['stream_uuid'] == detect['stream_uuid']:
+            # Some imports use one capture feed and a separate live-only feed.
+            record, high = source, main
+        else:
+            return None  # A third independent live source is operator-owned.
+    if detect['stream_uuid'] == record['stream_uuid']:
+        # Leave existing single-source imports alone. Collapse a previous
+        # two-choice menu when both roles are later assigned the same feed.
+        prior = row.get('managed_camera', {}).get('live', {}).get('streams', {})
+        if not {'Low Resolution', 'High Resolution'}.issubset(prior):
+            return None
+    return live_choices(detect, low, record, high)
+
+
 def build_managed(repository, row, host, audio_mode='preserve'):
     camera = _camera(repository, row['camera_uuid'])
     role_streams = _role_streams(camera)
@@ -362,12 +392,14 @@ def build_managed(repository, row, host, audio_mode='preserve'):
     streams = {}
     for role in ('record', 'detect'):
         streams[aliases[role]] = [relay_url(repository, host, role_streams[role], audio_mode)]
+    live_sources = {}
     for alias, spec in row['live'].items():
         sid = spec['source_id']
         role = next((r for r, source_id in row['roles'].items() if source_id == sid), None)
         stream = role_streams[role] if role else streams_by_id.get(row['stream_map'][sid])
         if stream is None:
             raise FrigateApiError('live_stream_disabled')
+        live_sources[alias] = stream
         source = relay_url(repository, host, stream, audio_mode)
         streams[alias] = [_live_source(source, spec['wrapper'], audio_mode)]
     originals = {**row.get('released_streams', {}), **row['original_streams']}
@@ -383,6 +415,9 @@ def build_managed(repository, row, host, audio_mode='preserve'):
         url = relay_url(repository, host, stream, audio_mode)
         streams[alias] = [_live_source(url, source['wrapper'], audio_mode)]
     managed = copy.deepcopy(row['original'])
+    menu = _import_menu(row, role_streams, live_sources)
+    if menu:
+        managed.setdefault('live', {})['streams'] = menu
     inputs = []
     # Keep all original non-source tuning. Split a combined Record/Detect
     # input so later role changes do not require changing capture topology.
@@ -609,9 +644,17 @@ def _camera_write(row, desired, current):
     # config/set merges mappings. Remove the temporary flag when the original
     # relied on Frigate's default instead of leaving enabled:false behind.
     # Frigate rejects deleting an absent key, including a repeated restore.
+    current = current or {}
+    result = dict(desired)
     if row.get('handoff') and 'enabled' not in desired and 'enabled' in current:
-        return {**desired, 'enabled': ''}
-    return desired
+        result['enabled'] = ''
+    if 'live' in current and 'live' not in desired:
+        result['live'] = ''
+    elif 'streams' in current.get('live', {}):
+        menu = desired['live'].get('streams')
+        result['live'] = {**desired['live'], 'streams': live_patch(current['live']['streams'], menu)
+                          if menu is not None else ''}
+    return result
 
 
 def _probe_import(row, uri, username='', password=''):
@@ -1404,6 +1447,7 @@ def _sync_imported_endpoints(repository, target, client, links, selected, invent
             pending.pop('source_update_hash', None)
             store.save_link(target.target_id, key, row)
     planned = {}
+    menus = {}
     updates = {}
     for key, row in links.items():
         if row.get('state') != 'active' or row['camera_uuid'] not in selected:
@@ -1415,11 +1459,17 @@ def _sync_imported_endpoints(repository, target, client, links, selected, invent
             saved_target = repository.frigate_target(target.target_id) or {}
             mode = saved_target.get('address_mode') or 'lan'
             host = host_resolver(mode) if host_resolver else _target_host(repository, target, inventory)
-            _, desired = build_managed(repository, row, host, saved_target.get('audio_mode', 'preserve'))
+            managed, desired = build_managed(repository, row, host, saved_target.get('audio_mode', 'preserve'))
         except FrigateApiError as exc:
             repository.set_frigate_selection_error(target.target_id, row['camera_uuid'], exc.code)
             continue
-        if desired == row['managed_streams']:
+        saved = raw.get('cameras', {}).get(key, {})
+        current = saved.get('live', {}).get('streams', {})
+        owned = row['managed_camera'].get('live', {}).get('streams', {})
+        menu = managed.get('live', {}).get('streams')
+        change_menu = (menu and menu != owned and saved.get('enabled', True)
+                       and list(current.items()) in (list(owned.items()), list(menu.items())))
+        if desired == row['managed_streams'] and not change_menu:
             continue
         if (raw.get('cameras', {}).get(key, {}).get('ffmpeg', {}).get('inputs')
                 != row['managed_camera'].get('ffmpeg', {}).get('inputs')
@@ -1427,12 +1477,23 @@ def _sync_imported_endpoints(repository, target, client, links, selected, invent
                        for alias, old in row['managed_streams'].items())):
             repository.set_frigate_selection_error(target.target_id, row['camera_uuid'], 'import_source_conflict')
             continue
-        planned[key] = desired
-        updates.update(desired)
-    if not updates:
+        if change_menu:
+            menus[key] = menu
+        if desired != row['managed_streams']:
+            planned[key] = desired
+            updates.update(desired)
+    if not updates and not menus:
         return
     expected = copy.deepcopy(raw)
-    expected.setdefault('go2rtc', {}).setdefault('streams', {}).update(updates)
+    payload = {}
+    if updates:
+        expected.setdefault('go2rtc', {}).setdefault('streams', {}).update(updates)
+        payload['go2rtc'] = {'streams': updates}
+    for key, menu in menus.items():
+        live = expected['cameras'][key].setdefault('live', {})
+        patch = live_patch(live.get('streams', {}), menu)
+        live['streams'] = menu
+        payload.setdefault('cameras', {})[key] = {'live': {'streams': patch}}
     expected_hash = digest(expected)
     # Persist a narrow write intent before changing disk config. Existing
     # unrelated drift must never be folded into a restart's ownership guard.
@@ -1442,9 +1503,16 @@ def _sync_imported_endpoints(repository, target, client, links, selected, invent
             pending['source_update_hash'] = expected_hash
             store.save_link(target.target_id, key, row)
     if expected != raw:
-        client.set_config({'go2rtc': {'streams': updates}})
-    if digest(client.raw_config()) != expected_hash:
+        client.set_config(payload)
+    verified = client.raw_config()
+    if digest(verified) != expected_hash or any(
+            list(verified['cameras'][key]['live']['streams'].items()) != list(menu.items())
+            for key, menu in menus.items()):
         raise FrigateApiError('import_source_conflict')
+    for key, menu in menus.items():
+        row = links[key]
+        row['managed_camera'].setdefault('live', {})['streams'] = menu
+        store.save_link(target.target_id, key, row)
     for key, row in links.items():
         pending = row.get('target_restart')
         if pending and pending.get('source_update_hash') == expected_hash:
