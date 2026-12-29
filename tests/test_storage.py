@@ -1284,6 +1284,29 @@ class CameraRepositoryTests(unittest.TestCase):
         self.assertNotIn("password", selected)
         self.assertIsNone(self.repository.preview_stream_for_camera("camera-missing"))
 
+    def test_live_selection_is_scoped_enabled_and_preserves_roles(self):
+        def adopt(key):
+            return self.repository.adopt(
+                {"candidate_uuid": key, "display_name": key}, "viewer", "synthetic",
+                [{"token": token, "name": token, "uri": f"rtsp://192.0.2.9/{key}/{token}"}
+                 for token in ("main", "sub", "aux")],
+                {"record": "main", "detect": "sub"},
+            )
+
+        adoption = adopt("entrance")
+        camera = adoption["camera_uuid"]
+        streams = {s["profile_token"]: s["stream_uuid"] for s in adoption["streams"]}
+        preview = self.repository.preview_stream_for_camera
+        foreign = adopt("garage")["streams"][0]["stream_uuid"]
+        for stream_id in streams.values():
+            self.assertEqual(preview(camera, stream_id)["stream_uuid"], stream_id)
+        for invalid in (foreign, "missing", ""):
+            self.assertIsNone(preview(camera, invalid))
+        self.assertEqual(preview(camera)["stream_uuid"], streams["sub"])
+        self.assertEqual(self.repository.adoption_for_candidate("entrance")["roles"], adoption["roles"])
+        self.repository.set_stream_settings(camera, list(adoption["roles"].values()), adoption["roles"])
+        self.assertIsNone(preview(camera, streams["aux"]))
+
     def test_disable_preserves_camera_but_withdraws_active_media(self) -> None:
         adoption = self.repository.adopt(
             {"candidate_uuid": "candidate-disabled", "display_name": "Side entrance"},

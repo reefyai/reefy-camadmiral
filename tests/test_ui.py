@@ -851,6 +851,50 @@ CONTROLS
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """.replace("CONTROLS", self.html[start:stop]))
 
+    def test_live_stream_options_handle_missing_disabled_and_duplicate_profiles(self):
+        start = self.html.index("    function liveStreamOptions(")
+        stop = self.html.index("    function playLiveStream(", start)
+        self._run(self.html[start:stop] + """
+const assert = require("node:assert/strict");
+const profiles = ["a","b","c","d"].map(stream_uuid => ({
+  stream_uuid, name:"Wide", uri:"rtsp://example.invalid/stream", width:640, height:480, enabled:true
+}));
+profiles[0].name="Profile001_SubStream";
+profiles[3].enabled=false;
+const menu=liveStreamOptions(profiles, "c");
+assert.equal(menu.selected, "c");
+assert.deepEqual(menu.options.map(o=>o.id), ["a","b","c"]);
+assert.equal(menu.options[0].label,"Substream · 640 × 480");
+assert.notEqual(menu.options[1].label,menu.options[2].label);
+for (const saved of ["d","missing"]) assert.equal(liveStreamOptions(profiles,saved).selected,"");
+assert.equal(liveStreamOptions(profiles.slice(0,1),"a").selected,"");
+assert.equal(liveStreamOptions([], "a").selected,"");
+""")
+
+    def test_stream_switch_stops_previous_profile_before_next_move(self):
+        self._run("""
+const assert = require("node:assert/strict");
+const calls = [];
+const fetch = async url => { calls.push(url); return {ok:true}; };
+const window = {clearTimeout(){},clearInterval(){},setInterval(){return 1;}};
+const ptzConsole = {}, ptzPresetSelect = {};
+HELPER
+(async () => {
+  ptzCameraUuid = "camera";
+  ptzView = {ready:true, streamUuid:"old"};
+  ptzMove(1,0);
+  await ptzRequestChain;
+  ptzHide();
+  ptzCameraUuid = "camera";
+  ptzView = {ready:true, streamUuid:"new"};
+  ptzMove(-1,0);
+  await ptzRequestChain;
+  assert.deepEqual(calls.map(url=>url.split("/ptz/")[1]), [
+    "move?stream_uuid=old", "stop?stream_uuid=old", "move?stream_uuid=new"
+  ]);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+""")
+
     def test_renewals_do_not_pile_up_ahead_of_stop(self) -> None:
         # Several renew ticks firing before any of them reaches the network
         # (a slow camera, or just a short hold) must coalesce to at most one

@@ -2084,6 +2084,23 @@ class LiveEndpointBoundaryTests(unittest.IsolatedAsyncioTestCase):
         websocket.headers["origin"] = "https://untrusted.invalid"
         self.assertFalse(app_module._same_websocket_origin(websocket))
 
+    async def test_live_override_only_opens_the_resolved_relay(self):
+        websocket = Mock()
+        websocket.headers = {"origin": "http://camera-box.invalid", "host": "camera-box.invalid"}
+        websocket.close = AsyncMock()
+        repository = Mock()
+        repository.preview_stream_for_camera.return_value = {"stream_key": "stream_aux"}
+        with patch.object(app_module, "_repository", return_value=repository), patch.object(
+            app_module, "websocket_connect", side_effect=OSError
+        ) as connect:
+            await app_module.camera_live(websocket, "camera", stream_uuid="aux")
+            repository.preview_stream_for_camera.assert_called_once_with("camera", "aux")
+            self.assertTrue(connect.call_args.args[0].endswith("?src=stream_aux"))
+            repository.preview_stream_for_camera.return_value = None
+            await app_module.camera_live(websocket, "camera", stream_uuid="disabled")
+            connect.assert_called_once()
+            websocket.close.assert_awaited_with(code=4404)
+
     async def test_unknown_camera_is_rejected_before_relay_connection(self) -> None:
         websocket = Mock()
         websocket.headers = {"origin": "http://camera-box.invalid", "host": "camera-box.invalid"}
@@ -3442,6 +3459,27 @@ class PtzApiTests(unittest.TestCase):
                         else:
                             command.assert_not_called()
             self.assertEqual(json.dumps(streams), original)
+
+    def test_live_selection_binds_ptz_to_selected_stream_and_rejects_invalid_selection(self):
+        repository = self._repository()
+        repository.adoption_for_candidate.return_value["streams"].append(
+            {"stream_uuid": "aux", "profile_token": "side"}
+        )
+        repository.preview_stream_for_camera.side_effect = lambda camera, stream: (
+            {"stream_uuid": stream} if stream == "aux" else None
+        )
+        with (
+            patch.object(app_module, "_repository", return_value=repository),
+            patch.object(app_module, "_find_candidate", return_value=self._candidate()),
+            patch.object(app_module, "discover_ptz_service", return_value="ptz") as discover,
+            patch.object(app_module, "select_ptz_profile", return_value="side") as resolve,
+            patch.object(app_module, "ptz_stop") as stop,
+        ):
+            self.assertEqual(app_module.ptz_stop_endpoint("camera-1", "ptz-stop", stream_uuid="aux").status_code, 200)
+            self.assertEqual(resolve.call_args.args[2], "side")
+            self.assertEqual(app_module.ptz_stop_endpoint("camera-1", "ptz-stop", stream_uuid="foreign").status_code, 422)
+            stop.assert_called_once()
+            discover.assert_called_once()
 
     def test_move_requires_the_action_header(self) -> None:
         with self.assertRaises(app_module.HTTPException) as raised:

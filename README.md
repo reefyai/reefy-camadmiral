@@ -81,7 +81,9 @@ other consumers.
 
 Open a camera's live view directly from the dashboard to confirm its framing without leaving
 CamAdmiral. The browser consumes CamAdmiral's managed downstream instead of opening another
-connection to the camera.
+connection to the camera. Use **Stream** below the video to choose an enabled stream
+or keep **Auto**. Your browser remembers the choice per camera without changing recording
+or detection settings.
 
 Live view supports pan, tilt and zoom (PTZ) on compatible ONVIF cameras.
 

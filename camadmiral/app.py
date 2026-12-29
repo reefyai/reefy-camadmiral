@@ -2454,7 +2454,7 @@ def _ptz_stream_confirms_address(candidate: dict, streams: list[dict]) -> bool:
     return False
 
 
-def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | None]:
+def _resolve_ptz_target(camera_uuid: str, stream_uuid: str | None = None) -> tuple[str, str, str | None, str | None]:
     """Resolve an adopted camera to (ptz_service_url, profile_token, username, password).
 
     Raises _PtzUnavailable (mapped to a JSON error response) when the camera is not
@@ -2468,7 +2468,7 @@ def _resolve_ptz_target(camera_uuid: str) -> tuple[str, str, str | None, str | N
     adoption = repository.adoption_for_candidate(str(camera["candidate_uuid"]))
     if not adoption or not adoption["streams"]:
         raise _PtzUnavailable(422, "no_profiles", "Camera has no ONVIF stream profile on file")
-    preview = repository.preview_stream_for_camera(camera_uuid)
+    preview = repository.preview_stream_for_camera(camera_uuid, stream_uuid)
     stream = next((item for item in adoption["streams"]
                    if preview and item["stream_uuid"] == preview["stream_uuid"]), None)
     if stream is None:
@@ -2503,11 +2503,12 @@ def ptz_move(
     camera_uuid: str,
     request: CameraPtzMoveRequest,
     x_camadmiral_action: str | None = Header(default=None),
+    stream_uuid: str | None = None,
 ) -> JSONResponse:
     if x_camadmiral_action != "ptz-move":
         raise HTTPException(status_code=400, detail="Missing PTZ action header")
     try:
-        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
+        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid, stream_uuid)
         continuous_move(
             ptz_url,
             profile_token,
@@ -2529,11 +2530,12 @@ def ptz_move(
 def ptz_stop_endpoint(
     camera_uuid: str,
     x_camadmiral_action: str | None = Header(default=None),
+    stream_uuid: str | None = None,
 ) -> JSONResponse:
     if x_camadmiral_action != "ptz-stop":
         raise HTTPException(status_code=400, detail="Missing PTZ action header")
     try:
-        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
+        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid, stream_uuid)
         ptz_stop(ptz_url, profile_token, username=username, password=password)
     except _PtzUnavailable as exc:
         return _secured_json({"status": exc.status, "message": exc.message}, status_code=exc.status_code)
@@ -2543,12 +2545,12 @@ def ptz_stop_endpoint(
 
 
 @app.get("/internal/cameras/{camera_uuid}/ptz/presets", include_in_schema=False)
-def ptz_presets(camera_uuid: str) -> JSONResponse:
+def ptz_presets(camera_uuid: str, stream_uuid: str | None = None) -> JSONResponse:
     # ptz_available tells the UI whether to show the move/zoom controls at all;
     # a camera can have a working PTZ service but still fail (or simply have
     # no presets) on GetPresets, in which case movement should stay usable.
     try:
-        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
+        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid, stream_uuid)
     except _PtzUnavailable as exc:
         return _secured_json(
             {"status": exc.status, "message": exc.message, "ptz_available": False},
@@ -2572,11 +2574,12 @@ def ptz_save_preset(
     camera_uuid: str,
     request: CameraPresetRequest,
     x_camadmiral_action: str | None = Header(default=None),
+    stream_uuid: str | None = None,
 ) -> JSONResponse:
     if x_camadmiral_action != "ptz-save-preset":
         raise HTTPException(status_code=400, detail="Missing PTZ action header")
     try:
-        url, profile, username, password = _resolve_ptz_target(camera_uuid)
+        url, profile, username, password = _resolve_ptz_target(camera_uuid, stream_uuid)
         limit = ptz_capabilities(url, username=username, password=password).get("max_presets")
         if not limit:
             return _secured_json({"status": "presets_unavailable"}, status_code=409)
@@ -2598,11 +2601,12 @@ def ptz_goto_preset(
     camera_uuid: str,
     preset_token: str,
     x_camadmiral_action: str | None = Header(default=None),
+    stream_uuid: str | None = None,
 ) -> JSONResponse:
     if x_camadmiral_action != "ptz-goto-preset":
         raise HTTPException(status_code=400, detail="Missing PTZ action header")
     try:
-        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid)
+        ptz_url, profile_token, username, password = _resolve_ptz_target(camera_uuid, stream_uuid)
         goto_preset(ptz_url, profile_token, preset_token, username=username, password=password)
     except _PtzUnavailable as exc:
         return _secured_json({"status": exc.status, "message": exc.message}, status_code=exc.status_code)
@@ -2636,7 +2640,7 @@ def _live_control_message(message: str) -> str:
 
 
 @app.websocket("/internal/cameras/{camera_uuid}/live")
-async def camera_live(websocket: WebSocket, camera_uuid: str) -> None:
+async def camera_live(websocket: WebSocket, camera_uuid: str, stream_uuid: str | None = None) -> None:
     client = websocket.client.host if websocket.client else "unknown"
     decision = ADMIN_AUTH.authenticate(client, websocket.headers.get("Authorization"))
     if not decision.allowed:
@@ -2651,7 +2655,7 @@ async def camera_live(websocket: WebSocket, camera_uuid: str) -> None:
         await websocket.close(code=1013)
         return
     assert repository is not None
-    stream = repository.preview_stream_for_camera(camera_uuid)
+    stream = repository.preview_stream_for_camera(camera_uuid, stream_uuid)
     if stream is None:
         await websocket.close(code=4404)
         return
