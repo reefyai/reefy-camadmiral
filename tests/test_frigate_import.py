@@ -1377,6 +1377,55 @@ class FrigateImportTests(unittest.TestCase):
         self.assertEqual('applied', result['cameras'][0]['status'])
         self.assertEqual(1, len(self.repo.consumer_inventory()))
 
+    def dual_profile_import(self, explicit=True):
+        camera = copy.deepcopy(self.camera)
+        record = camera['ffmpeg']['inputs'][0]
+        record['roles'] = ['record']
+        camera['ffmpeg']['inputs'].append({'roles': ['detect'], 'path': record['path'] + '/sub'})
+        if explicit:
+            camera['live'] = {'height': 360, 'streams': {'Main': 'legacy_entrance'}}
+        self.client.seed('legacy_entrance', camera, {'legacy_entrance': [record['path']]})
+        original = self.client.raw_config()
+        result = self.execute(self.preview())
+        self.assertEqual('applied', result['cameras'][0]['status'])
+        return original
+
+    def test_live_quality_migrates_owned_main_and_restores(self):
+        original = self.dual_profile_import(explicit=False)
+        key = 'legacy_entrance'
+        store = ImportStore(self.repo)
+        row = store.links(self.target.target_id)[key]
+        legacy = {'streams': {'Main': key}}
+        row['managed_camera']['live'] = legacy
+        store.save_link(self.target.target_id, key, row)
+        self.client.seed(key, row['managed_camera'])
+        before = self.client.raw_config()
+        self.client.operations.clear()
+        for _ in range(2):
+            sync_imported(self.repo, self.target, client=self.client, host_resolver=lambda _: '192.0.2.20')
+        expected = [('Low Resolution', row['aliases']['detect']), ('High Resolution', key)]
+        actual = self.client.raw_config()
+        self.assertEqual(list(actual['cameras'][key]['live']['streams'].items()), expected)
+        self.assertEqual([op[0] for op in self.client.operations], ['set_config'])
+        before['cameras'][key]['live'] = {'streams': dict(expected)}
+        self.assertEqual(actual, before)
+        restore(self.repo, self.target, key, self.client)
+        self.assertEqual(original, self.client.raw_config())
+
+    def test_live_quality_import_and_operator_edits(self):
+        self.dual_profile_import()
+        key = 'legacy_entrance'
+        actual = self.client.raw_config()['cameras'][key]
+        self.assertEqual(list(actual['live']['streams']), ['Low Resolution', 'High Resolution'])
+        self.assertEqual(actual['live']['height'], 360)
+        self.assertEqual(actual['live']['streams']['High Resolution'], key)
+        actual['live']['streams'] = {'Operator': key}
+        self.client.seed(key, actual)
+        self.client.operations.clear()
+        sync_imported(self.repo, self.target, client=self.client, host_resolver=lambda _: '192.0.2.20')
+        self.assertEqual(self.client.operations, [])
+        self.assertEqual(actual, self.client.raw_config()['cameras'][key])
+
     def test_sync_preserves_operator_edits_and_reports_source_conflicts(self):
         job = self.execute(self.preview())
         self.client.current_raw_config['cameras']['legacy_entrance']['detect']['fps'] = 9

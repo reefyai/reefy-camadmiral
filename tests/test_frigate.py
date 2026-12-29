@@ -1128,6 +1128,27 @@ class FrigateReconciliationTests(unittest.TestCase):
         self.assertIsNotNone(desired)
         self.assertEqual(len(desired["camera_config"]["ffmpeg"]["inputs"]), 2)
 
+    def test_live_quality_migrates_legacy_roles(self):
+        def sync():
+            result = reconcile_frigate(self.repository, self.target, client_factory=lambda _: self.client,
+                                       verification_timeout=0)
+            self.assertEqual(result, {"applied": 1, "pending": 0})
+
+        sync()
+        key = next(iter(self.client.current_config["cameras"]))
+        before = self.client.raw_config()
+        for cfg in (self.client.current_config, self.client.current_raw_config):
+            cfg["cameras"][key]["live"]["streams"] = {"Record": key + "_record", "Detect": key + "_detect"}
+        self.client.operations.clear()
+        sync()
+        expected = [("Low Resolution", key + "_detect"), ("High Resolution", key + "_record")]
+        self.assertEqual(list(self.client.config()["cameras"][key]["live"]["streams"].items()), expected)
+        self.assertEqual(before, self.client.raw_config())
+        self.assertEqual(self.client.restart_calls, 0)
+        self.client.operations.clear()
+        sync()
+        self.assertEqual(self.client.operations, [])
+
     def test_reconcile_persists_and_hot_adds_then_becomes_idempotent(self) -> None:
         factory = lambda _target: self.client
 
