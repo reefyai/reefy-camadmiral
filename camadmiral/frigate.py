@@ -813,6 +813,8 @@ def full_sync_frigate(
             stage="verify_cleanup",
             resource=remaining[0],
         )
+    from .frigate_import import refresh_imported_mosaics
+    refresh_imported_mosaics(repository, target, repository.path.parent / "inventory.json")
     try:
         reconciliation = reconcile_frigate(
             repository,

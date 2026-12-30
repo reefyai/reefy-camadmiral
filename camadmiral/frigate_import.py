@@ -352,6 +352,89 @@ def _live_source(url, wrapper, audio_mode):
     return 'ffmpeg:' + url + wrapper if wrapper else url
 
 
+def _discover_mosaic(repository, row, inventory, identities):
+    from . import camera_identity, media, onvif_client
+    from .roles import low_profiles
+
+    cid = row['camera_uuid']
+    identity = identities.get(cid)
+    if not identity or not identity.get('onvif') or any(
+            other != cid and camera_identity.same_identity(identity, peer) for other, peer in identities.items()):
+        return 'identity_unavailable'
+    with repository.connect() as db:
+        camera = db.execute('SELECT enabled,stream_settings_custom FROM cameras WHERE camera_uuid=?', (cid,)).fetchone()
+    if not camera or not camera['enabled'] or camera['stream_settings_custom']:
+        return 'manual_or_disabled'
+    sources = repository.managed_stream_sources(camera_uuid=cid, include_disabled=True)
+    if len(sources) != 1 or sources[0]['stream_uuid'] not in row['stream_map'].values():
+        return 'already_configured'
+    original = sources[0]
+    stream = next(iter(_camera(repository, cid)['streams']), None)
+    if not stream or set(stream['roles']) != {'detect', 'record'}:
+        return 'manual_or_disabled'
+    pixels = (stream['probed_width'] or stream['width']) * (stream['probed_height'] or stream['height'])
+    host = urllib.parse.urlsplit(original['uri']).hostname
+    # Never send saved credentials to a new occupant of a recycled address.
+    candidate = camera_identity.discover_identity(host, inventory)
+    if (not candidate or candidate.get('ip') != host or not candidate.get('onvif')
+            or not camera_identity.same_identity(identity, candidate)):
+        return 'identity_changed'
+    user, password = original['username'], original['password']
+    inspection = onvif_client.inspect_onvif_candidate(
+        candidate, username=user or None, password=password or None, require_single_source=True)
+    for profile in low_profiles(inspection['profiles']):
+        uri = profile['uri']
+        parsed = urllib.parse.urlsplit(uri)
+        if (parsed.scheme != 'rtsp' or parsed.hostname != host or parsed.username is not None
+                or parsed.fragment or profile['width'] * profile['height'] >= pixels
+                or _rtsp_source_key(uri) == _rtsp_source_key(original['uri'])):
+            continue
+        result = media.probe_source(uri, user, password)
+        if result.status == 'auth_failed':
+            return 'auth_failed'
+        if (result.status != 'ready' or result.video_codec != 'h264'
+                or not 320 * 180 <= (result.width or 0) * (result.height or 0) < pixels):
+            continue
+        sid = str(uuid.uuid4())
+        key = 'stream_' + sid
+        # The drift worker deletes runtime keys absent from storage. Hold its
+        # lock only across the temporary relay, decoded frame and atomic save.
+        with media.MEDIA_LOCK:
+            committed = False
+            try:
+                media.register_stream({**original, 'stream_key': key, 'uri': uri})
+                media.snapshot_frame(key, rtsp_password=repository.rtsp_access_password())
+                committed = repository.append_imported_live_profile(cid, original, sid, uri, result)
+                return 'added' if committed else 'source_conflict'
+            except media.SnapshotError:
+                continue
+            finally:
+                if not committed:
+                    media.discard_stream(key)
+    return 'no_smaller_video'
+
+
+def refresh_imported_mosaics(repository, target, inventory, keys=None):
+    """Explicit imports and full sync only. Never probe on the background reader loop."""
+    from .onvif_client import OnvifInspectionError
+    selected = set(repository.selected_frigate_camera_uuids(target.target_id))
+    identities = repository.camera_identity_links()
+    for key, row in ImportStore(repository).links(target.target_id).items():
+        if ((keys is not None and key not in keys) or row.get('state') != 'active'
+                or row['camera_uuid'] not in selected or not row.get('created_camera')
+                or len(row.get('sources', {})) != 1
+                or list(row['original'].get('live', {}).get('streams', {})) not in ([], ['Main'])):
+            continue
+        try:
+            status = _discover_mosaic(repository, row, inventory, identities)
+        except OnvifInspectionError as exc:
+            status = exc.code
+        except Exception as exc:
+            # Optional discovery must not undo a working takeover. Do not log URLs.
+            status = type(exc).__name__
+        print('frigate-mosaic: ' + json.dumps({'camera_uuid': row['camera_uuid'], 'status': status}), flush=True)
+
+
 def _import_menu(row, role_streams, live_sources):
     """Upgrade implicit and Main-only views, retaining existing live conversions."""
     original = row['original'].get('live', {}).get('streams', {})
@@ -416,6 +499,17 @@ def build_managed(repository, row, host, audio_mode='preserve'):
         streams[alias] = [_live_source(url, source['wrapper'], audio_mode)]
     managed = copy.deepcopy(row['original'])
     menu = _import_menu(row, role_streams, live_sources)
+    if len(row.get('sources', {})) == 1 and list(row['original'].get('live', {}).get('streams', {})) in ([], ['Main']):
+        live_id = repository.imported_live_profile(row['camera_uuid'])
+        preview = streams_by_id.get(live_id)
+        if preview and not preview['roles']:
+            alias = aliases['record'] + '_mosaic'
+            streams[alias] = [relay_url(repository, host, preview, audio_mode)]
+            high = next(iter(live_sources), aliases['record'])
+            menu = live_choices(preview, alias, role_streams['record'], high)
+        elif 'mosaic' in aliases:
+            # A later manual choice must never reference a disabled preview.
+            streams[aliases['mosaic']] = streams[aliases['record']]
     if menu:
         managed.setdefault('live', {})['streams'] = menu
     inputs = []
@@ -1469,6 +1563,11 @@ def _sync_imported_endpoints(repository, target, client, links, selected, invent
         menu = managed.get('live', {}).get('streams')
         change_menu = (menu and menu != owned and saved.get('enabled', True)
                        and list(current.items()) in (list(owned.items()), list(menu.items())))
+        new_aliases = desired.keys() - row['managed_streams'].keys()
+        retry_menu = menu and list(current.items()) == list(menu.items())
+        if new_aliases and (not (change_menu or retry_menu) or any(
+                raw.get('go2rtc', {}).get('streams', {}).get(a) not in (None, desired[a]) for a in new_aliases)):
+            continue
         if desired == row['managed_streams'] and not change_menu:
             continue
         if (raw.get('cameras', {}).get(key, {}).get('ffmpeg', {}).get('inputs')
@@ -1481,7 +1580,7 @@ def _sync_imported_endpoints(repository, target, client, links, selected, invent
             menus[key] = menu
         if desired != row['managed_streams']:
             planned[key] = desired
-            updates.update(desired)
+            updates.update({a: v for a, v in desired.items() if row['managed_streams'].get(a) != v})
     if not updates and not menus:
         return
     expected = copy.deepcopy(raw)
@@ -1523,6 +1622,8 @@ def _sync_imported_endpoints(repository, target, client, links, selected, invent
         row = links[key]
         try:
             for alias, values in desired.items():
+                if alias in row['managed_streams'] and row['managed_streams'][alias] == values:
+                    continue
                 client.set_runtime_stream(alias, values[0])
         except FrigateApiError as exc:
             # Keep old ownership metadata so the next cycle retries every
@@ -1533,6 +1634,9 @@ def _sync_imported_endpoints(repository, target, client, links, selected, invent
                      for values in row['managed_streams'].values() for u in values}
         new_hosts = {urllib.parse.urlsplit(u.removeprefix('ffmpeg:')).hostname
                      for values in desired.values() for u in values}
+        mosaic_alias = row['aliases']['record'] + '_mosaic'
+        if mosaic_alias in desired:
+            row['aliases']['mosaic'] = mosaic_alias
         row['managed_streams'] = desired
         if old_hosts != new_hosts:
             row.pop('relay_runtime_revision', None)

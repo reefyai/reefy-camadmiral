@@ -30,6 +30,7 @@ SNAPSHOT_MAX_BYTES = max(
     int(os.environ.get("CAMADMIRAL_SNAPSHOT_MAX_BYTES", str(8 * 1024 * 1024))),
 )
 # Shared by HTTP snapshots and periodic health checks, not one pool per request.
+MEDIA_LOCK = threading.Lock()
 _SNAPSHOT_SLOTS = threading.BoundedSemaphore(max(1, min(PROBE_WORKERS, 4)))
 FRAME_PROBE_INTERVAL = max(
     30.0,
@@ -617,6 +618,14 @@ def wait_for_go2rtc(attempts: int = 20, delay: float = 0.1) -> None:
             time.sleep(delay)
 
 
+def register_stream(source: dict[str, str]) -> None:
+    _request("PUT", "/api/streams", {"name": source["stream_key"], "src": go2rtc_source_uri(source)})
+
+
+def discard_stream(stream_key: str) -> None:
+    _request("DELETE", "/api/streams", {"src": stream_key})
+
+
 def reconcile_streams(sources: list[dict[str, str]]) -> None:
     wait_for_go2rtc()
     desired = {source["stream_key"] for source in sources}
@@ -628,8 +637,7 @@ def reconcile_streams(sources: list[dict[str, str]]) -> None:
         if name.startswith("stream_") and name not in desired:
             _request("DELETE", "/api/streams", {"src": name})
     for source in sources:
-        uri = go2rtc_source_uri(source)
-        _request("PUT", "/api/streams", {"name": source["stream_key"], "src": uri})
+        register_stream(source)
 
 
 def runtime_stream_keys() -> set[str]:

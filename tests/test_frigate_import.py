@@ -11,7 +11,7 @@ from camadmiral.frigate import FrigateTarget, reconcile_frigate, desired_resourc
 from camadmiral.frigate_import import (ImportStore, preview, public_job, resolve_source,
                                       execute, restore, sync_imported, inspect_camera, start_job, recover_handoffs)
 from camadmiral.frigate import FrigateApiError, FrigateClient
-from camadmiral.media import ProbeResult
+from camadmiral.media import ProbeResult, SnapshotError
 from camadmiral.storage import CameraRepository
 from test_frigate import FakeFrigateClient
 
@@ -1401,6 +1401,76 @@ class FrigateImportTests(unittest.TestCase):
                          [('Low Resolution', 'reader'), ('High Resolution', 'existing')])
         row['original'] = {'live': {'streams': {'Custom': 'existing'}}}
         self.assertIsNone(_import_menu(row, roles, {'existing': main}))
+
+    def test_mosaic_requires_same_camera_decodable_video_and_unmodified_settings(self):
+        from camadmiral.frigate_import import refresh_imported_mosaics
+        self.capped(self.preview())
+        cid = self.repo.consumer_inventory()[0]['camera_uuid']
+        source = {'candidate_uuid': 'synthetic', 'ip': '192.0.2.10',
+                  'onvif': {'endpoint_reference': 'urn:synthetic'}}
+        self.repo.bind_camera_identity(cid, source)
+        before = self.repo.consumer_inventory()
+        profile = dict(token='sub', uri='rtsp://192.0.2.10/low', width=320, height=240, encoding='H264')
+        with patch('camadmiral.camera_identity.discover_identity', return_value=dict(
+                source, onvif={'endpoint_reference': 'urn:other'})) as identity, \
+                patch('camadmiral.onvif_client.inspect_onvif_candidate', return_value={'profiles': [profile]}) as inspect, \
+                patch('camadmiral.media.probe_source', return_value=ProbeResult('ready', 1, 'h264', width=320, height=240)), \
+                patch('camadmiral.media._request') as media, \
+                patch('camadmiral.media.snapshot_frame', side_effect=SnapshotError('unavailable')):
+            refresh_imported_mosaics(self.repo, self.target, None)
+            inspect.assert_not_called()
+            identity.return_value = source
+            refresh_imported_mosaics(self.repo, self.target, None)
+            self.assertEqual(['PUT', 'DELETE'], [c.args[0] for c in media.call_args_list])
+            self.assertEqual(before, self.repo.consumer_inventory())
+            sid = before[0]['streams'][0]['stream_uuid']
+            self.repo.set_stream_settings(cid, [sid], {'record': sid, 'detect': sid})
+            refresh_imported_mosaics(self.repo, self.target, None)
+            inspect.assert_called_once()
+
+    def test_discover_imported_mosaic_and_restore(self):
+        baseline = self.client.raw_config()
+        self.capped(self.preview())
+        store = ImportStore(self.repo)
+        key = 'legacy_entrance'
+        row = store.links(self.target.target_id)[key]
+        cid = row['camera_uuid']
+        camera = self.client.raw_config()['cameras'][key]
+        original = self.repo.consumer_inventory()[0]['streams'][0]
+        source = {'candidate_uuid': 'synthetic', 'ip': '192.0.2.10',
+                  'onvif': {'endpoint_reference': 'urn:synthetic', 'service_urls': ['http://192.0.2.10/service']}}
+        self.repo.bind_camera_identity(cid, source)
+        profiles = [{'token': 'main', 'width': 640, 'height': 360, 'uri': 'rtsp://192.0.2.10/main'},
+                    {'token': 'low', 'width': 320, 'height': 240, 'uri': 'rtsp://192.0.2.10/small'}]
+        for p in profiles:
+            p.update(encoding='H264', source='sensor')
+        from camadmiral.frigate import full_sync_frigate
+        from camadmiral.app import MEDIA_LOCK
+        def while_decoding(*args, **kwargs):
+            # Model the periodic drift worker. An uncommitted stream is not
+            # in its desired set yet, so it must not enter during validation.
+            if MEDIA_LOCK.acquire(blocking=False):
+                MEDIA_LOCK.release()
+                raise RuntimeError('Uncommitted preview exposed to cleanup')
+            return b'frame'
+        with patch('camadmiral.camera_identity.discover_identity', return_value=source), \
+                patch('camadmiral.onvif_client.inspect_onvif_candidate', return_value={'profiles': profiles}), \
+                patch('camadmiral.media.probe_source', return_value=ProbeResult('ready', 1, 'h264', width=320, height=240)) as probe, \
+                patch('camadmiral.media._request'), patch('camadmiral.media.snapshot_frame', side_effect=while_decoding):
+            for _ in range(2):
+                full_sync_frigate(self.repo, self.target, media_host='192.0.2.20', client_factory=lambda _: self.client)
+            probe.assert_called_once()
+        actual = self.client.raw_config()
+        saved = actual['cameras'][key]
+        self.assertEqual(['Low Resolution', 'High Resolution'], list(saved['live']['streams']))
+        self.assertEqual(camera['ffmpeg'], saved['ffmpeg'])
+        low = saved['live']['streams']['Low Resolution']
+        streams = self.repo.consumer_inventory()[0]['streams']
+        self.assertEqual(2, len(streams))
+        self.assertEqual(original['stream_uuid'], next(s['stream_uuid'] for s in streams if len(s['roles']) == 2))
+        self.assertIn(next(s['stream_key'] for s in streams if not s['roles']), actual['go2rtc']['streams'][low][0])
+        restore(self.repo, self.target, key, self.client, lambda: True)
+        self.assertEqual(baseline, self.client.raw_config())
 
     def test_live_quality_migrates_owned_main_and_restores(self):
         original = self.dual_profile_import(explicit=False)

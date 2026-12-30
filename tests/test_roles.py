@@ -13,6 +13,15 @@ class StreamRoleTests(unittest.TestCase):
 
         self.assertEqual(select_stream_roles(profiles), {"record": "high", "detect": "low"})
 
+    def test_lowest_valid_h264_even_with_different_aspect_ratio(self):
+        profiles = [
+            dict(token="main", uri="rtsp://example.test/main", width=1920, height=1080, encoding="H264"),
+            dict(token="medium", uri="rtsp://example.test/medium", width=960, height=540, encoding="H264"),
+            dict(token="small", uri="rtsp://example.test/small", width=320, height=240, encoding="H264"),
+            dict(token="tiny", uri="rtsp://example.test/tiny", width=160, height=90, encoding="H264"),
+        ]
+        self.assertEqual(select_stream_roles(profiles), {"record": "main", "detect": "small"})
+
     def test_one_usable_stream_gets_both_roles(self) -> None:
         profile = {"token": "only", "uri": "rtsp://192.168.1.2/only", "width": 640, "height": 360, "encoding": "H264"}
 

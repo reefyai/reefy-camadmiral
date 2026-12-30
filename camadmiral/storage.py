@@ -2483,6 +2483,49 @@ class CameraRepository:
         assert adoption is not None
         return adoption
 
+    def imported_live_profile(self, camera_uuid: str) -> str | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT s.stream_uuid FROM cameras c JOIN managed_streams s USING(camera_uuid) "
+                "JOIN onvif_profiles p USING(profile_uuid) WHERE c.camera_uuid=? AND s.enabled=1 "
+                "AND c.stream_settings_custom=0 AND p.profile_token='import-mosaic'", (camera_uuid,)
+            ).fetchone()
+            return str(row[0]) if row else None
+
+    def append_imported_live_profile(self, camera_uuid, original, stream_uuid, uri, result):
+        """Attach a decoded live preview without changing capture roles or camera credentials."""
+        now = _now()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT s.stream_uuid, s.enabled, c.stream_settings_custom, c.enabled AS active, p.* "
+                "FROM cameras c JOIN managed_streams s USING(camera_uuid) JOIN onvif_profiles p USING(profile_uuid) "
+                "WHERE c.camera_uuid=?", (camera_uuid,)
+            ).fetchall()
+            if (len(rows) != 1 or not rows[0]['active'] or not rows[0]['enabled']
+                    or rows[0]['stream_settings_custom'] or rows[0]['stream_uuid'] != original['stream_uuid']
+                    or _source_uri(rows[0]) != original['uri']):
+                return False
+            key = _rtsp_source_key(uri)
+            if any(_rtsp_source_key(_source_uri(r)) == key for r in db.execute(
+                    "SELECT * FROM onvif_profiles WHERE source_host=? AND source_scheme='rtsp'", (key[1],))):
+                return False
+            profile_uuid = str(uuid.uuid4())
+            db.execute(
+                "INSERT INTO onvif_profiles(profile_uuid,camera_uuid,profile_token,name,width,height,encoding,"
+                "fps,bitrate_kbps,uri,updated_at,source_kind,source_scheme,source_host,source_port,source_path,source_query) "
+                "VALUES (?,?,'import-mosaic','Mosaic',?,?,?,?,0,?,?,'manual_rtsp',?,?,?,?,?)",
+                (profile_uuid, camera_uuid, result.width, result.height, result.video_codec, result.fps or 0,
+                 uri, now, *_source_parts(uri)),
+            )
+            db.execute(
+                "INSERT INTO managed_streams(stream_uuid,camera_uuid,profile_uuid,stream_key,created_at,enabled) "
+                "VALUES (?,?,?,?,?,1)", (stream_uuid, camera_uuid, profile_uuid, 'stream_' + stream_uuid, now)
+            )
+            self._record_probe_results(db, {stream_uuid: result}, now)
+            db.commit()
+            return True
+
     def set_stream_settings(self, camera_uuid: str, enabled: list[str], roles: dict[str, str]) -> None:
         """Validate and save all stream choices in one transaction."""
         with self.connect() as connection:
