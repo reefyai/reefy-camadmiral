@@ -278,6 +278,17 @@ its original URL. Disabled streams are omitted from the consumer API.
 
 ## Frigate integration
 
+On import and explicit full sync, CamAdmiral checks single-feed imports with a
+verified ONVIF identity for a smaller H.264 live feed. It verifies the camera,
+probes the video and decodes a frame through the relay before offering the
+new feed first in Frigate. Record and Detect keep their original inputs.
+Custom stream settings, custom live menus and ambiguous shared cameras are
+excluded. A failed check leaves the existing feed in place.
+
+For new automatic role assignments the smallest suitable H.264 profile
+(at least 320 × 180 pixels in area) can have a different aspect ratio from
+the recording. Check the field of view before configuring zones or masks.
+
 Frigate sync applies camera configuration independently of camera availability. An offline
 camera can be synced using its saved stream metadata; video health is shown separately.
 Existing cameras or stream aliases that CamAdmiral does not own are reported as conflicts

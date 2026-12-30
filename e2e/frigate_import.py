@@ -95,11 +95,15 @@ def driver(stage):
                     'rtsp://frigate:8554/' + alias], timeout=30)
                 video = json.loads(raw)['streams'][0]
                 return video['width'], video['height']
-            assert resolution(choices['Low Resolution']) == (480, 360)
-            assert resolution(choices['High Resolution']) == (1280, 720)
-            for inp in saved['ffmpeg']['inputs']:
-                assert resolution(inp['path'].split('/')[-1]) == (1280, 720)
+            # A new on-demand producer opens on its first reader. Only retry
+            # startup failures. A wrong frame size must fail immediately.
+            for alias, size in [(choices['Low Resolution'], (480, 360)),
+                                (choices['High Resolution'], (1280, 720)),
+                                *((inp['path'].split('/')[-1], (1280, 720)) for inp in saved['ffmpeg']['inputs'])]:
+                actual = wait_for('readable RTSP alias ' + alias, lambda: resolution(alias), timeout=30)
+                assert actual == size, (alias, actual, size)
             full_sync_when_idle(state['target_id'])
+            assert resolution(choices['Low Resolution']) == (480, 360)
             assert yaml.safe_load(frigate('/config/raw'))['cameras']['single_feed'] == saved
             request_json(base + '/import-rollback', method='POST', timeout=180,
                          payload={'camera_key': 'single_feed', 'allow_restart': True},

@@ -53,6 +53,7 @@ from .frigate import (
     remove_frigate_camera,
 )
 from .media import (
+    MEDIA_LOCK,
     authenticated_rtsp_uri,
     ProbeResult,
     RelayHealthMonitor,
@@ -104,7 +105,6 @@ SCAN_STATE = Path("/run/camadmiral/scan-state.json")
 INVENTORY = settings().storage.inventory
 REPOSITORY: CameraRepository | None = None
 REPOSITORY_LOCK = threading.Lock()
-MEDIA_LOCK = threading.Lock()
 FRIGATE_LOCK = threading.Lock()
 FRIGATE_CAMERA_JOBS_LOCK = threading.Lock()
 FRIGATE_CAMERA_JOBS: set[tuple[str, str]] = set()
@@ -1527,6 +1527,8 @@ def apply_frigate_import(target_id: str, job_id: str, request: FrigateImportRequ
         try:
             execute(repository, target, job_id, request.selected, request.keep_existing,
                     INVENTORY, _reconcile_media)
+            from .frigate_import import refresh_imported_mosaics
+            refresh_imported_mosaics(repository, target, INVENTORY, request.selected)
         except Exception:
             job["status"] = "error"
             ImportStore(repository).save_job(target_id, job)

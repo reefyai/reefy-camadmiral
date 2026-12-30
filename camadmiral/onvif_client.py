@@ -408,6 +408,7 @@ def inspect_onvif_candidate(
     timeout: float = 4.0,
     username: str | None = None,
     password: str | None = None,
+    *, require_single_source: bool = False,
 ) -> dict[str, Any]:
     if not candidate.get("onvif"):
         raise OnvifInspectionError("not_onvif", "This candidate did not advertise ONVIF")
@@ -445,7 +446,11 @@ def inspect_onvif_candidate(
                 raise
             last_error = exc
             continue
-        profiles = _profiles(response)
+        profiles = _profiles(response, for_ptz=require_single_source)
+        if require_single_source and profiles:
+            sources = {p.get("source") for p in profiles}
+            if len(sources) != 1 or not all(sources):
+                raise OnvifInspectionError("ambiguous_source", "Cannot verify a single camera sensor")
         if profiles:
             used_media_url = media_url
             break
