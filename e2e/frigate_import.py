@@ -62,6 +62,52 @@ def driver(stage):
             value = reader()
             return value if value['status'] == 'running' and value['frames'] > 5 and time.time() - value['last_frame_at'] < 5 else False
 
+        if stage == 'external-mosaic-prepare':
+            save({'cameras': {'single_feed': {
+                'enabled': True, 'detect': {'enabled': False, 'width': 640, 'height': 360},
+                'record': {'enabled': False},
+                'ffmpeg': {'inputs': [{'path': 'rtsp://127.0.0.1:8554/single_main',
+                                       'input_args': 'preset-rtsp-restream', 'roles': ['record', 'detect']}]},
+                'live': {'streams': {'Main': 'single_main'}}}},
+                'go2rtc': {'streams': {'single_main': 'rtsp://172.30.0.13:8554/main'}}})
+            return
+        if stage == 'external-mosaic-verify':
+            wait_for('single input capture', lambda: frigate('/stats')['cameras'].get(
+                'single_feed', {}).get('camera_fps', 0) > 0, timeout=120)
+            original = yaml.safe_load(frigate('/config/raw'))['cameras']['single_feed']
+            job = request_json(base + '/import')
+            path = base + '/import/' + job['id']
+            request_json(path, method='POST', expected=202,
+                         payload={'selected': ['single_feed'], 'allow_restart': True},
+                         headers={'X-CamAdmiral-Action': 'import-frigate-cameras'})
+            wait_for('single source import', lambda: request_json(path)['status'] == 'completed', timeout=240)
+            assert next(r for r in request_json(path)['cameras'] if r['key'] == 'single_feed')['status'] == 'applied'
+            full_sync_when_idle(state['target_id'])
+            config = yaml.safe_load(frigate('/config/raw'))
+            saved = config['cameras']['single_feed']
+            choices = saved['live']['streams']
+            assert list(choices) == ['Low Resolution', 'High Resolution'], 'Missing discovered ONVIF stream'
+            assert choices['High Resolution'] == 'single_main'
+            assert saved['detect'] == original['detect'] and saved['record'] == original['record']
+            def resolution(alias):
+                raw = subprocess.check_output(['ffprobe', '-v', 'error', '-rtsp_transport', 'tcp',
+                    '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json',
+                    'rtsp://frigate:8554/' + alias], timeout=30)
+                video = json.loads(raw)['streams'][0]
+                return video['width'], video['height']
+            assert resolution(choices['Low Resolution']) == (480, 360)
+            assert resolution(choices['High Resolution']) == (1280, 720)
+            for inp in saved['ffmpeg']['inputs']:
+                assert resolution(inp['path'].split('/')[-1]) == (1280, 720)
+            full_sync_when_idle(state['target_id'])
+            assert yaml.safe_load(frigate('/config/raw'))['cameras']['single_feed'] == saved
+            request_json(base + '/import-rollback', method='POST', timeout=180,
+                         payload={'camera_key': 'single_feed', 'allow_restart': True},
+                         headers={'X-CamAdmiral-Action': 'rollback-frigate-import'})
+            restored = yaml.safe_load(frigate('/config/raw'))
+            assert restored['cameras']['single_feed'] == original
+            assert choices['Low Resolution'] not in restored['go2rtc']['streams']
+            return
         if stage == 'external-prepare':
             camera = copy.deepcopy(yaml.safe_load(state['saved'])['cameras']['operator_camera'])
             camera.update(enabled=True, friendly_name='Synthetic shared source',
@@ -830,6 +876,12 @@ with sqlite3.connect('file:/config/frigate.db?mode=ro',uri=True) as db:
             '-frames:v', '1', '-f', 'null', '-')
         result['external_reader'].update(fresh_recording_after_retry=True, historical_playback_decoded=True,
                                          event_and_review_history_preserved=True)
+        run('up', '-d', 'camera-onvif')
+        stage('external-mosaic-prepare')
+        run('restart', 'frigate')
+        run('restart', 'import-api-proxy')
+        stage('external-mosaic-verify')
+        result['onvif_live_only'] = {'mosaic': [480, 360], 'capture': [1280, 720], 'rollback': True}
         result.update(status='passed', final_recordings=after)
     finally:
         try:

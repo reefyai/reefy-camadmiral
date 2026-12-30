@@ -1,4 +1,10 @@
 services:
+  camera-onvif:
+    environment:
+      ONVIF_SUB_WIDTH: "480"
+      ONVIF_MEDIA_CONFIG: /e2e/mosaic.yaml
+    volumes:
+      - ./fixtures/camera-mosaic.yaml:/e2e/mosaic.yaml:ro
   import-api-proxy:
     image: camadmiral-e2e:local
     entrypoint: [python, /e2e/frigate_restart_proxy.py]

@@ -1,0 +1,8 @@
+api:
+  listen: "127.0.0.1:1984"
+rtsp:
+  listen: ":8554"
+streams:
+  aux: "ffmpeg:virtual?video=smptebars&size=800x450&rate=6#video=h264"
+  main: "ffmpeg:virtual?video=smptehdbars&size=1280x720&rate=10#video=h264"
+  sub: "ffmpeg:virtual?video=smptehdbars&size=480x360&rate=5#video=h264"

@@ -1402,6 +1402,42 @@ class FrigateImportTests(unittest.TestCase):
         row['original'] = {'live': {'streams': {'Custom': 'existing'}}}
         self.assertIsNone(_import_menu(row, roles, {'existing': main}))
 
+    def test_discover_imported_mosaic_and_restore(self):
+        baseline = self.client.raw_config()
+        self.capped(self.preview())
+        store = ImportStore(self.repo)
+        key = 'legacy_entrance'
+        row = store.links(self.target.target_id)[key]
+        cid = row['camera_uuid']
+        camera = self.client.raw_config()['cameras'][key]
+        original = self.repo.consumer_inventory()[0]['streams'][0]
+        source = {'candidate_uuid': 'synthetic', 'ip': '192.0.2.10',
+                  'onvif': {'endpoint_reference': 'urn:synthetic', 'service_urls': ['http://192.0.2.10/service']}}
+        self.repo.bind_camera_identity(cid, source)
+        profiles = [{'token': 'main', 'width': 640, 'height': 360, 'uri': 'rtsp://192.0.2.10/main'},
+                    {'token': 'low', 'width': 320, 'height': 240, 'uri': 'rtsp://192.0.2.10/small'}]
+        for p in profiles:
+            p.update(encoding='H264', source='sensor')
+        from camadmiral.frigate import full_sync_frigate
+        with patch('camadmiral.camera_identity.discover_identity', return_value=source), \
+                patch('camadmiral.onvif_client.inspect_onvif_candidate', return_value={'profiles': profiles}), \
+                patch('camadmiral.media.probe_source', return_value=ProbeResult('ready', 1, 'h264', width=320, height=240)) as probe, \
+                patch('camadmiral.media._request'), patch('camadmiral.media.snapshot_frame', return_value=b'frame'):
+            for _ in range(2):
+                full_sync_frigate(self.repo, self.target, media_host='192.0.2.20', client_factory=lambda _: self.client)
+            probe.assert_called_once()
+        actual = self.client.raw_config()
+        saved = actual['cameras'][key]
+        self.assertEqual(['Low Resolution', 'High Resolution'], list(saved['live']['streams']))
+        self.assertEqual(camera['ffmpeg'], saved['ffmpeg'])
+        low = saved['live']['streams']['Low Resolution']
+        streams = self.repo.consumer_inventory()[0]['streams']
+        self.assertEqual(2, len(streams))
+        self.assertEqual(original['stream_uuid'], next(s['stream_uuid'] for s in streams if len(s['roles']) == 2))
+        self.assertIn(next(s['stream_key'] for s in streams if not s['roles']), actual['go2rtc']['streams'][low][0])
+        restore(self.repo, self.target, key, self.client, lambda: True)
+        self.assertEqual(baseline, self.client.raw_config())
+
     def test_live_quality_migrates_owned_main_and_restores(self):
         original = self.dual_profile_import(explicit=False)
         key = 'legacy_entrance'
