@@ -318,7 +318,7 @@
       display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0;
       padding: 12px 14px; border-bottom: 1px solid rgba(148, 163, 184, .11);
     }
-    .summary { display: flex; gap: 9px; }
+    .summary { display: flex; flex-wrap: wrap; gap: 9px; }
     .pill {
       border: 1px solid rgba(148, 163, 184, .15); background: rgba(12, 26, 42, .65);
       border-radius: 999px; padding: 7px 11px; color: #9db0c0; font: inherit; font-size: 13px; cursor: pointer;
@@ -809,7 +809,6 @@
       .camera-list-surface { overflow: visible; }
       .toolbar { align-items: stretch; flex-direction: column; padding: 10px; }
       .toolbar-controls { display: block; width: 100%; }
-      .summary { flex-wrap: wrap; }
       .pill { padding: 6px 9px; }
       .search { width: 100%; }
       .table-wrap { overflow: visible; padding: 0 10px 10px; }
@@ -978,6 +977,8 @@
             <button class="pill summary-filter" data-camera-filter="all" type="button"><strong id="device-count">0</strong> devices</button>
             <button class="pill summary-filter" data-camera-filter="online" type="button" aria-pressed="false"><strong id="online-count">0</strong> online</button>
             <button class="pill summary-filter" data-camera-filter="offline" type="button" aria-pressed="false"><strong id="offline-count">0</strong> offline</button>
+            <button hidden class="pill summary-filter" data-camera-filter="unknown" type="button" aria-pressed="false"><strong id="unknown-count">0</strong> unknown</button>
+            <button hidden class="pill summary-filter" data-camera-filter="disabled" type="button" aria-pressed="false"><strong id="disabled-count">0</strong> disabled</button>
             <button class="pill summary-filter" data-camera-filter="blocked" type="button" aria-pressed="false"><strong id="blocked-count">0</strong> blocked</button>
           </div>
           <div class="toolbar-controls">
@@ -1618,7 +1619,7 @@
         return;
       }
       const onlineCameras = Array.isArray(data.devices)
-        ? data.devices.filter(device => (device.connectivity_status || device.status) === "online").length
+        ? data.devices.filter(device => !device.blocked && cameraConnectivity(device) === "online").length
         : 0;
       if (data.status === "error" || data.phase === "error") {
         stateDot.className = "dot error";
@@ -2813,6 +2814,7 @@
         ? allStreams.filter(stream => roleStreams.has(stream.stream_uuid))
         : allStreams;
       if (!streams.length) {
+        if (device.status === "unknown") return {key: "checking", label: "not observed"};
         const key = device.status === "online" ? "online" : "offline";
         return {key, label: key};
       }
@@ -2827,7 +2829,7 @@
     }
 
     function cameraConnectivity(device) {
-      if (["online", "offline"].includes(device.connectivity_status)) {
+      if (["online", "offline", "disabled", "unknown"].includes(device.connectivity_status)) {
         return device.connectivity_status;
       }
       const health = cameraHealth(device).key;
@@ -2841,10 +2843,15 @@
       const counts = visibleDevices.reduce((result, device) => {
         result[cameraConnectivity(device)] += 1;
         return result;
-      }, {online: 0, offline: 0});
+      }, {online: 0, offline: 0, disabled: 0, unknown: 0});
       setText(document.querySelector("#device-count"), visibleDevices.length);
       setText(document.querySelector("#online-count"), counts.online);
       setText(document.querySelector("#offline-count"), counts.offline);
+      for (const key of ["disabled", "unknown"]) {
+        const count = document.querySelector(`#${key}-count`);
+        setText(count, counts[key]);
+        count.closest("button").hidden = !counts[key] && cameraFilter !== key;
+      }
       setText(document.querySelector("#blocked-count"), devices.filter(device => device.blocked).length);
     }
 

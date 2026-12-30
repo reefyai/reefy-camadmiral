@@ -344,8 +344,12 @@ def _camera_connectivity_status(device: dict[str, object]) -> str:
     """
     discovered = "online" if device.get("status") == "online" else "offline"
     adoption = device.get("adoption")
-    if not isinstance(adoption, dict) or adoption.get("enabled") is False:
+    if not isinstance(adoption, dict):
         return discovered
+    if adoption.get("enabled") is False:
+        return "disabled"
+    if device.get("status") == "unknown":
+        discovered = "unknown"
 
     all_streams = adoption.get("streams") or []
     if not isinstance(all_streams, list):
@@ -493,8 +497,12 @@ def _decorate_adoptions(state: dict[str, object]) -> dict[str, object]:
             matched_adoptions.add(str(candidate_uuid))
     devices = state.setdefault("devices", [])
     for candidate_uuid, adoption in adoptions.items():
-        if candidate_uuid in matched_adoptions or adoption.get("camera_origin") != "direct":
+        if candidate_uuid in matched_adoptions:
             continue
+        # The scan is a source of physical observations, not the adoption list.
+        # A saved URI supplies a host but cannot prove discovery or reachability.
+        origin = adoption.get("camera_origin", "discovery")
+        direct = origin == "direct"
         decorate_adoption(adoption)
         streams = adoption.get("streams") or []
         source_uri = str(streams[0].get("uri") or "") if streams else ""
@@ -514,9 +522,9 @@ def _decorate_adoptions(state: dict[str, object]) -> dict[str, object]:
                 "ip": physical.get('ip') if physical else source_host,
                 "mac": physical.get('mac') if physical else None,
                 "onvif": physical.get('onvif') if physical else None,
-                "rtsp": [{"port": source_port, "verified": True}],
-                "status": physical.get('status', 'offline') if physical else "online",
-                "camera_origin": "direct",
+                "rtsp": [{"port": source_port, "verified": True}] if direct else (physical or {}).get("rtsp", []),
+                "status": (physical or {}).get("status", "online" if direct else "unknown"),
+                "camera_origin": origin,
                 "adoption": adoption,
             }
         )
@@ -548,12 +556,10 @@ def _decorate_adoptions(state: dict[str, object]) -> dict[str, object]:
     summary.update(
         {
             "devices": len(visible_devices),
-            "online": sum(
-                device["connectivity_status"] == "online" for device in visible_devices
-            ),
-            "offline": sum(
-                device["connectivity_status"] == "offline" for device in visible_devices
-            ),
+            **{
+                key: sum(device["connectivity_status"] == key for device in visible_devices)
+                for key in ("online", "offline", "disabled", "unknown")
+            },
             "blocked": len(blocked_records),
         }
     )

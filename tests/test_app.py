@@ -217,8 +217,40 @@ class DiscoveryDecorationTests(unittest.TestCase):
         self.assertEqual(device["connectivity_status"], "online")
         self.assertEqual(
             decorated["summary"],
-            {"devices": 1, "online": 1, "offline": 0, "blocked": 0},
+            {"devices": 1, "online": 1, "offline": 0, "disabled": 0, "unknown": 0, "blocked": 0},
         )
+
+    def test_saved_discovery_does_not_claim_a_reused_address_or_invent_health(self) -> None:
+        repository = Mock()
+        repository.camera_identity_links.return_value = {}
+        repository.blocked_devices.return_value = []
+        repository.adoption_map.return_value = {
+            "saved": {
+                "camera_uuid": "camera-saved", "display_name": "Saved",
+                "camera_origin": "discovery", "enabled": True,
+                "roles": {"record": "main"},
+                "streams": [
+                    {"stream_uuid": "main", "uri": "rtsp://viewer:synthetic@192.0.2.8/main"},
+                    {"stream_uuid": "extra", "health_status": "healthy"},
+                ],
+            }
+        }
+        other = {"candidate_uuid": "other", "ip": "192.0.2.8", "status": "online"}
+        with (
+            patch.object(app_module, "_repository", return_value=repository),
+            patch.object(app_module, "load_frigate_targets", return_value=[]),
+        ):
+            state = app_module._decorate_adoptions({"devices": [other]})
+        scanned, saved = state["devices"]
+        self.assertNotIn("adoption", scanned)
+        self.assertEqual(saved["camera_origin"], "discovery")
+        self.assertEqual(saved["candidate_uuid"], "saved")
+        self.assertEqual(saved["ip"], "192.0.2.8")
+        self.assertIsNone(saved["onvif"])
+        self.assertEqual(saved["rtsp"], [])
+        self.assertEqual(saved["connectivity_status"], "unknown")
+        self.assertEqual(state["summary"]["unknown"], 1)
+        self.assertEqual(state["summary"]["online"], 1)
 
     def test_matching_offline_identity_can_initialize_from_inventory(self) -> None:
         repository = Mock(**{"camera_identity_links.return_value": {}})
@@ -578,7 +610,7 @@ class DiscoveryDecorationTests(unittest.TestCase):
         self.assertTrue(decorated["devices"][0]["blocked"])
         self.assertEqual(
             decorated["summary"],
-            {"devices": 1, "online": 1, "offline": 0, "blocked": 1},
+            {"devices": 1, "online": 1, "offline": 0, "disabled": 0, "unknown": 0, "blocked": 1},
         )
 
 

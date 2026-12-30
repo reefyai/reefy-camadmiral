@@ -821,3 +821,13 @@ service with the application code from `2966e228d8b2e7995b2daa2e668ec4a38ca0abd9
 Look for `typed-unicast discovery passed` and the JSON profile list in
 the fixed run. Run `python3 -m unittest tests.test_discovery` for the
 target selection, sender filtering and RTSP preservation cases.
+
+### Saved cameras across incomplete scans
+
+The standard lab runs `python3 -m e2e.saved_cameras` before starting the
+Docker services. Run it separately with the application and E2E requirements
+and Playwright WebKit installed. It seeds a temporary SQLite repository and
+serves the real dashboard and discovery response to an isolated browser.
+An empty scan, partial rediscovery and a second empty scan must each show
+every adoption exactly once. The test checks healthy, offline and disabled
+badges, the status filters and preservation of the complete saved adoption map.

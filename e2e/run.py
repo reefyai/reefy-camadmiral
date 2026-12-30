@@ -485,6 +485,7 @@ def main() -> int:
     started = time.monotonic()
     ARTIFACT_DIR.mkdir(exist_ok=True)
     TRANSCRIPT.write_text("", encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "e2e.saved_cameras"], cwd=ROOT, check=True)
     try:
         run("down", "--volumes", "--remove-orphans")
         run("build", "camadmiral")
