@@ -120,6 +120,15 @@ def driver(stage):
             assert len(consumer_directory()['cameras']) == len(state['external_inventory']) + 1
             assert len(camera['streams']) == 2, 'Separate Record/Detect profiles were merged'
             current = yaml.safe_load(frigate('/config/raw'))
+            managed = current['cameras']['external_camera']
+            inputs = {i['roles'][0]: i['path'].rsplit('/', 1)[1] for i in managed['ffmpeg']['inputs']}
+            assert set(inputs) == {'record', 'detect'} and inputs['record'] != inputs['detect']
+            expected = [('Low Resolution', inputs['detect']), ('High Resolution', 'external_record')]
+            for view in (managed, frigate('/config')['cameras']['external_camera']):
+                assert list(view['live']['streams'].items()) == expected, 'Main-only import or wrong live default'
+            aliases = current['go2rtc']['streams']
+            assert aliases['external_record'] == aliases[inputs['record']] != aliases[inputs['detect']]
+            state['external_evidence']['live_streams'] = expected
             original = yaml.safe_load(state['external_saved'])
             for field, value in state['external_camera'].items():
                 if field not in {'ffmpeg', 'live'}:

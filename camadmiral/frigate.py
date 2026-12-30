@@ -978,6 +978,36 @@ def media_host_for_mode(path: Path, address_mode: str) -> str:
         return media_host_from_inventory(path)
 
 
+def live_choices(detect, detect_alias, record, record_alias):
+    """Frigate defaults to the first entry. Keep capture roles independent."""
+    if detect["stream_uuid"] == record["stream_uuid"]:
+        return {"Main": record_alias}
+
+    def pixels(stream):
+        return int(stream.get("probed_width") or stream.get("width") or 0) * int(
+            stream.get("probed_height") or stream.get("height") or 0
+        )
+
+    if 0 < pixels(record) < pixels(detect):
+        detect_alias, record_alias = record_alias, detect_alias
+    return {"Low Resolution": detect_alias, "High Resolution": record_alias}
+
+
+def live_patch(current, desired):
+    """config/set merges mappings. Delete only keys present in the saved menu."""
+    return {**{name: "" for name in current if name not in desired}, **desired}
+
+
+def _generated_menu(key, menu):
+    record, detect = key + "_record", key + "_detect"
+    return list(menu.items()) in (
+        [("Record", record), ("Detect", detect)],
+        [("Main", record)],
+        [("Low Resolution", detect), ("High Resolution", record)],
+        [("Low Resolution", record), ("High Resolution", detect)],
+    )
+
+
 def desired_camera(
     camera: dict[str, Any],
     password: str,
@@ -1043,7 +1073,7 @@ def desired_camera(
         "friendly_name": str(camera["display_name"]),
         "ffmpeg": {"inputs": ffmpeg_inputs},
         "detect": {"width": width, "height": height},
-        "live": {"streams": {"Record": record_alias, "Detect": detect_alias}},
+        "live": {"streams": live_choices(detect, detect_alias, record, record_alias)},
     }
     streams = {record_alias: [source(record)], detect_alias: [source(detect)]}
     secret_free = {
@@ -1140,7 +1170,8 @@ def _owned_camera_mismatch(
     actual_live = actual.get("live")
     if (
         not isinstance(actual_live, dict)
-        or actual_live.get("streams") != expected["live"]["streams"]
+        or not isinstance(actual_live.get("streams"), dict)
+        or list(actual_live["streams"].items()) != list(expected["live"]["streams"].items())
     ):
         return "live_streams_mismatch"
     raw_cameras = raw_paths.get("cameras", {})
@@ -1369,6 +1400,22 @@ def reconcile_frigate(
             # Preserve the retirement marker until a restart-capable sync occurs.
             pending += 1
             continue
+        saved_camera = raw_config.get("cameras", {}).get(desired["key"], {})
+        saved_menu = saved_camera.get("live", {}).get("streams", {})
+        wanted_menu = desired["camera_config"]["live"]["streams"]
+        # Preserve operator-defined aliases, labels and manual default order.
+        if saved_menu and not _generated_menu(desired["key"], saved_menu):
+            wanted_menu = saved_menu
+            desired["camera_config"]["live"]["streams"] = saved_menu
+
+        # Avoid republishing healthy capture inputs and relay URLs for a
+        # menu-only upgrade. Verify the other owned fields as usual.
+        live_only = False
+        if binding and camera_running and retired_restore is None and saved_menu != wanted_menu:
+            previous = {**desired["camera_config"], "live": {"streams": saved_menu}}
+            live_only = _actual_matches(
+                {**desired, "camera_config": previous}, config, raw_paths, raw_config, runtime_streams
+            )
         actual_matches = _actual_matches(
             desired,
             config,
@@ -1451,7 +1498,9 @@ def reconcile_frigate(
                     for field, value in camera_update.items()
                     if field != "enabled"
                 }
-                saved_camera = raw_config.get("cameras", {}).get(desired["key"], {})
+                if live_only:
+                    camera_update = {}
+                camera_update["live"] = {"streams": live_patch(saved_menu, wanted_menu)}
                 saved_detect = (
                     saved_camera.get("detect") if isinstance(saved_camera, dict) else None
                 )
@@ -1479,9 +1528,10 @@ def reconcile_frigate(
                     {"cameras": {desired["key"]: {"enabled": True}}},
                     update_topic=f"config/cameras/{desired['key']}/enabled",
                 )
-            client.set_config({"go2rtc": {"streams": desired["streams"]}})
-            for alias, sources in desired["streams"].items():
-                client.set_runtime_stream(alias, sources[0])
+            if not live_only:
+                client.set_config({"go2rtc": {"streams": desired["streams"]}})
+                for alias, sources in desired["streams"].items():
+                    client.set_runtime_stream(alias, sources[0])
             if (restart_for_second_camera or retired_restore is not None) and allow_restart:
                 client.restart()
                 time.sleep(FRIGATE_RESTART_SETTLE_SECONDS)

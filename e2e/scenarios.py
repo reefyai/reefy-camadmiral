@@ -1948,10 +1948,11 @@ def frigate() -> None:
     camera_key = "camadmiral_" + re.sub(
         r"[^a-zA-Z0-9_]", "_", str(first_camera_uuid)
     )
-    if not config["cameras"][camera_key].get("live", {}).get("streams", {}):
-        raise ScenarioFailure("Frigate camera has no live stream mapping")
-
     saved_camera = frigate_saved_config().get("cameras", {}).get(camera_key, {})
+    expected_live = [("Low Resolution", camera_key + "_detect"), ("High Resolution", camera_key + "_record")]
+    for camera in (saved_camera, config["cameras"][camera_key]):
+        if list(camera["live"]["streams"].items()) != expected_live:
+            raise ScenarioFailure("Frigate must offer the substream first and the recording stream second")
     if "fps" in saved_camera.get("detect", {}):
         raise ScenarioFailure("CamAdmiral injected a camera-level detect FPS")
     if config["cameras"][camera_key].get("detect", {}).get("fps") != 5:
